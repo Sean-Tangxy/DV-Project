@@ -3,6 +3,11 @@
     "Five analysis regions remain within landscape viewport at four desktop sizes",
     "Entire project dataset loads without a preselected case",
     "Area and dominant color are encoded directly in file polygons, with one fixed count scale and no circle glyphs",
+    "Island interiors use ordered rectangular tiles and expose file names where space permits",
+    "File index lives in the right inspector panel, not in the map SVG",
+    "Three-layer sankey draws two bands per depth triple, six depth segments and a narrow vertically extended divider",
+    "Hovering one sankey group highlights its two paired bands through the shared triple id",
+    "Selecting a file switches from sankey flows to actual file-pair detail lines",
     "Expandable class-file index lists every test once, scrolls independently, reconciles statistics and selects the same file polygon",
     "Selecting a run recomputes area from its actual counts instead of keeping the full-project shapes",
     "Selecting a dialogue turn links all its runs, map modes, cutoff time and inspector",
@@ -66,7 +71,7 @@
           "right": 1251.375
         },
         {
-          "name": "选择详情",
+          "name": "文件索引",
           "x": 1259.375,
           "y": 83,
           "width": 332.625,
@@ -119,7 +124,7 @@
           "right": 1124.96875
         },
         {
-          "name": "选择详情",
+          "name": "文件索引",
           "x": 1132.96875,
           "y": 83,
           "width": 299.03125,
@@ -172,7 +177,7 @@
           "right": 1066.5
         },
         {
-          "name": "选择详情",
+          "name": "文件索引",
           "x": 1074.5,
           "y": 83,
           "width": 283.5,
@@ -225,7 +230,7 @@
           "right": 998.5625
         },
         {
-          "name": "选择详情",
+          "name": "文件索引",
           "x": 1006.5625,
           "y": 83,
           "width": 265.4375,

@@ -68,12 +68,14 @@
         g.x=x+g.radius+8;g.y=y+g.radius;g.order=items.indexOf(g);x+=size;row=Math.max(row,size+26);
       }return y+row;
     };
-    const laneWidth=Math.max(520,...groups.map(g=>g.radius*2+24)),rail={x:8,width:390};
-    const testStart=rail.x+rail.width+95,productStart=testStart+laneWidth+125;
+    const laneWidth=Math.max(520,...groups.map(g=>g.radius*2+24)),rail={x:8,width:20};
+    // The gap between lanes hosts the depth divider rail for the two-stage island flows.
+    const testStart=rail.x+rail.width+95,productStart=testStart+laneWidth+250;
+    const divider={x:testStart+laneWidth+112,width:26};
     const leftEnd=pack(test,testStart,laneWidth),rightEnd=pack(product,productStart,laneWidth+30);
     const height=Math.max(660,leftEnd+20,rightEnd+20),positions=new Map();
     groups.forEach(g=>g.files.forEach((f,i)=>positions.set(f.path.toLowerCase(),{x:g.x+g.cells[i].x,y:g.y+g.cells[i].y})));
-    return {groups,byGroup,groupEdges:[...pairs.values()],positions,rail,box:[-10,0,productStart+laneWidth+65,height]};
+    return {groups,byGroup,groupEdges:[...pairs.values()],positions,rail,divider,box:[-10,0,productStart+laneWidth+65,height]};
   }
   function content(aggregation,selectedFile=null,M=null,topic=null){
     const rows=aggregation.filtered.filter(({item})=>ReviewData.matchesFile(item,selectedFile));
@@ -83,7 +85,11 @@
     for(const row of rows){const i=row.item,source=i.file.toLowerCase(),targets=Object.keys(i.targets),labels=i.topics??classify(i.identity);
       if(!topic||labels.some(t=>t.id===topic))for(const target of targets){
         const key=target.toLowerCase();
-        if(M?.files.get(source)?.side==='test')bump(fileLinks,source+'→'+key,{source,target:key});
+        if(M?.files.get(source)?.side==='test'){
+          const id=source+'→'+key;
+          if(!fileLinks.has(id))fileLinks.set(id,{source,target:key,count:0,histogram:[0,0,0,0,0,0]});
+          const link=fileLinks.get(id);link.count++;link.histogram[i.level??5]++;
+        }
       }
       for(const label of labels.filter(t=>!topic||t.id===topic)){const t=entries.get(label.id);t.count++;t.rows.push(row);if(!M||M.files.get(source)?.side==='test')t.files.add(source);t.histogram[i.level??5]++;
         const testSource=!M||M.files.get(source)?.side==='test';
@@ -101,8 +107,8 @@
       const source=M.files.get(e.source)?.atlasGroup,target=M.files.get(e.target)?.atlasGroup;
       if(!source||!target||source===target)continue;
       const id=source+'→'+target;
-      if(!files.has(id))files.set(id,{id,source,target,count:0,pairs:[]});
-      const bundle=files.get(id);bundle.count+=e.count;bundle.pairs.push(e);
+      if(!files.has(id))files.set(id,{id,source,target,count:0,histogram:[0,0,0,0,0,0],pairs:[]});
+      const bundle=files.get(id);bundle.count+=e.count;if(e.histogram)e.histogram.forEach((n,l)=>bundle.histogram[l]+=n);bundle.pairs.push(e);
     }
     for(const e of content.incoming){
       const target=M.files.get(e.file)?.atlasGroup;if(!target)continue;const id=e.topic+'→'+target;

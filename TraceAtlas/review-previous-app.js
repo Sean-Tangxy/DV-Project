@@ -3,14 +3,25 @@
   const $=id=>document.getElementById(id),E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const params=new URLSearchParams(location.search),dataset=params.get('dataset')==='sszx'?'sszx':'sts2';
   const M=VerificationModel.build(dataset==='sts2'?STS2_DATA:SSZX_DATA);
-  TestEvidence.attach(M);M.references=ReferenceAtlas.extract(M);M.mapScope=TestEvidence.mapScope(M);M.atlas=ReferenceAtlas.layout(M.mapScope,M.mapScope.references);
+  TestEvidence.attach(M);M.references=ReferenceAtlas.extract(M);M.mapScope=TestEvidence.mapScope(M);
   const depthCeiling=TestEvidence.depthCeiling(M.mapScope),data=ReviewData.build(M,dataset==='sts2'?PYTEST_DEPTH:null);
+  const islandFlow=root.IslandFlow;
+  const clusterLabels=root.TestIslandClusters?.assign(M.mapScope,data);
+  if(!islandFlow){
+    M.atlas=ReferenceAtlas.layout(M.mapScope,M.mapScope.references);
+    if(clusterLabels)for(const group of M.atlas.groups)group.label=clusterLabels.get(group.name)??group.label;
+  }
+  const depthPalette=islandFlow??root.TestMapView;
+  const depthPanel=$('depth-inspector');
+  islandFlow?.prepare(M,data);
   const chronological=[...M.events].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)||a.index-b.index),eventIndex=new Map(chronological.map((e,i)=>[e.id,i]));
-  const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,mapMode:'structure'};
+  const flatModeButton=document.querySelector('[data-map-mode="depth-flat"]');
+  const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,
+    mapMode:flatModeButton&&data.unit==='instance'?'depth-flat':'structure'};
   const view={session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,playMode:'turn',claim:null,level:null,basis:null,item:null,pin:null,clock:data.max};
   const tierNames={command_or_output:'命令／输出定位',source_inferred:'历史源码推断',fixture_and_summary:'临时目录与摘要推断',nearby_version_only:'邻近版本候选',failed:'输出记录失败',error:'输出记录错误'};
   const resultNames={pass:'通过',fail:'失败',error:'错误',unknown:'逐项结果未确认',pending:'进行中',skipped:'跳过',mixed:'部分通过',blocked:'启动受阻'};
-  let mapSnapshot=null,renderScope=null,playing=null,playbackGeneration=0;
+  let mapSnapshot=null,renderScope=null,depthComposition=null,depthScope='',playing=null,playbackGeneration=0;
   const dateFormatter=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}),timeCache=new Map();
   const time=t=>{const key=+new Date(t);if(!timeCache.has(key)){if(timeCache.size>=6000)timeCache.clear();timeCache.set(key,dateFormatter.format(key));}return timeCache.get(key);};
   const short=(s,n=30)=>s.length>n?s.slice(0,n-1)+'…':s;
@@ -18,18 +29,40 @@
   const units=data.unit==='instance'?'测试执行实例':'检查目标条目';
   const eventTimes=chronological.map(e=>Date.parse(e.time));
   function info(){let lo=0,hi=eventTimes.length;while(lo<hi){const mid=(lo+hi)>>>1;if(eventTimes[mid]<=view.clock)lo=mid+1;else hi=mid;}const index=lo-1;return {index,event:{time:new Date(view.clock).toISOString()},seq:chronological,cursor:index,label:time(view.clock)};}
-  function ctx(){return {M,state,render,selectFile,stopMapPlayback:stop,mapCutoffInfo:info,eventIndex,depthCeiling,mapCutoff:()=>info().index,mapDate:()=>time(view.clock),chronological};}
+  function ctx(){return {M,state,render,selectFile,selectDepth,stopMapPlayback:stop,mapCutoffInfo:info,eventIndex,depthCeiling,mapCutoff:()=>info().index,mapDate:()=>time(view.clock),chronological};}
   function stop(){if(playing)clearTimeout(playing);playing=null;playbackGeneration++;$('map-play').textContent='▷';$('map-play').setAttribute('aria-label','开始播放');$('map-play').setAttribute('aria-pressed','false');}
   root.PytestDepth={update(context){
     if(data.unit!=='instance')return null;
     mapSnapshot=ReviewData.mapStats(data,view,context,renderScope);return mapSnapshot;
   }};
-  function selectFile(key){stop();state.file=key;state.edge=null;view.item=null;state.selected=null;render();}
+  function clearDepth(){state.depthSelection=null;state.depthFilter=null;}
+  function showDepthPanel(){
+    document.body.classList.remove('inspector-collapsed');
+    document.querySelector('.map-panel.is-zoomed')?.classList.remove('is-zoomed');
+  }
+  function selectFile(key){
+    stop();islandFlow?.clear();clearDepth();state.file=key;state.edge=null;view.item=null;state.selected=null;
+    if(key&&state.mapMode==='depth-flat')showDepthPanel();
+    render();
+  }
+  function selectDepth(kind,key){
+    stop();state.file=null;state.edge=null;view.item=null;
+    const prior=state.depthSelection;
+    state.depthSelection=prior?.kind===kind&&prior.key===key?null:{kind,key};
+    state.depthFilter=null;
+    if(state.depthSelection)showDepthPanel();
+    render();
+  }
+  function filterDepth(level){
+    state.depthFilter=state.depthFilter===level?null:level;
+    view.item=null;
+    render();
+  }
   function selectRun(id,keepClaim=false){
     view.turn=null;view.cumulative=false;
     manualTurn=null;stop();const r=data.runById.get(id);if(!r)return;
     if(r.time<view.range[0]||r.time>view.range[1])view.range=[Math.min(view.range[0],r.time),Math.max(view.range[1],r.time)];
-    view.runIds=[id];if(!keepClaim)view.claim=null;view.clock=r.time;view.item=null;state.edge=null;state.selected=r.event;render();
+    view.runIds=[id];if(!keepClaim)view.claim=null;view.clock=r.time;view.item=null;state.file=null;state.edge=null;state.selected=r.event;render();
   }
   function selectClaim(id){
     view.turn=null;view.cumulative=false;
@@ -39,18 +72,17 @@
   }
   function setRange(a,b){view.turn=null;view.cumulative=false;manualTurn=null;stop();view.range=[Math.max(data.min,Math.min(a,b)),Math.min(data.max,Math.max(a,b))];if(view.range[1]-view.range[0]<1000)view.range[1]=Math.min(data.max,view.range[0]+1000);manualTurn=null;view.runIds=[];view.claim=null;view.clock=view.range[1];view.item=null;state.file=null;state.edge=null;render();}
   function active(){
-    const agg=ReviewData.aggregate(data,view,state.file);
-    // A selected declaration with no candidates supplies no execution set.
-    if(view.claim!=null&&!view.runIds.length)return {...agg,selected:[],rows:[],filtered:[],grid:Array.from({length:6},()=>[0,0,0]),outcomes:agg.outcomes.map(()=>({pass:0,fail:0,error:0,unknown:0,skipped:0,other:0})),missing:0,outside:0};
-    return agg;
+    return ReviewData.aggregate(data,view,state.file);
   }
   function bindFiles(host){host.querySelectorAll('[data-pick-file]').forEach(el=>el.onclick=()=>selectFile(el.dataset.pickFile));}
   function hideTip(){$('chart-tooltip').hidden=true;}
   function render(){
     state.session=view.session;mapSnapshot=null;renderScope=null;
+    const scopeKey=[view.session,...view.range,view.turn,view.claim,...view.runIds].join('|');
+    if(depthScope!==scopeKey){depthScope=scopeKey;clearDepth();}
     $('scope-label').textContent=view.runIds.length===1?runLabel(data.runById.get(view.runIds[0]))+' · '+time(view.clock):view.claim!=null?'声明 C'+String(view.claim+1).padStart(3,'0')+' · '+view.runIds.length+' 个运行候选':time(view.range[0])+' — '+time(view.range[1]);
     $('selection-label').textContent=state.file?M.files.get(state.file)?.path??state.file:view.item?view.item:'';
-    $('clear-selection').hidden=!state.file&&!state.edge&&!view.runIds.length&&view.claim==null&&!view.item;
+    $('clear-selection').hidden=!state.file&&!state.edge&&!state.depthSelection&&!view.runIds.length&&view.claim==null&&!view.item&&!islandFlow?.hasSelection();
     $('unit-label').textContent='单位：'+units+(view.runIds.length?' · 当前运行':' · 当前时段');
     if(view.turn){
       const turn=turnMap.get(view.turn);
@@ -60,16 +92,21 @@
     }
     if(view.cumulative){$('scope-label').textContent='累积 · '+time(view.range[0])+' — '+time(view.clock)+' · '+view.runIds.length+' 次运行';$('unit-label').textContent='单位：'+units+' · 截至当前轮';}
     const agg=active();renderScope=state.file?ReviewData.aggregate(data,view):agg;renderTurn();renderAgent();renderTimeline();
-    AtlasViewsRender();renderDetail(agg);
+    depthComposition=AtlasViewsRender();
+    if(depthPanel)root.MapDepthFlow.showComposition(depthPanel,depthComposition,depthPalette.colors,depthPalette.names,E,filterDepth,()=>selectFile(null));
+    renderDetail(agg);
   }
   function AtlasViewsRender(){
     const context=ctx();
-    // Preserve empty execution scope for declarations without candidates.
-    if(data.unit==='instance'&&view.claim!=null&&!view.runIds.length){
-      const empty={...view,range:[view.clock+1,view.clock]};mapSnapshot=ReviewData.mapStats(data,empty,context);
-      const update=PytestDepth.update;PytestDepth.update=()=>mapSnapshot;try{TestMapView.render(context);}finally{PytestDepth.update=update;}
-    }else TestMapView.render(context);
-    $('map-metric-caption').textContent=data.unit==='instance'?(view.cumulative?'累积至当前轮 · '+view.runIds.length+' 次运行':view.turn?'当前轮次 · '+view.runIds.length+' 次运行':view.runIds.length?'当前运行':'当前时段')+' · '+(state.mapMode==='depth'?'柱高：实例深度和（辅助量）':state.mapMode==='count'?'数字：关联实例次数':'颜色：源码层级'):'源码引用 · 不代表执行覆盖';
+    if(islandFlow){
+      mapSnapshot=ReviewData.mapStats(data,view,context,renderScope);
+      islandFlow.render(context,data,view,mapSnapshot);
+      return;
+    }
+    const composition=TestMapView.render(context);
+    const metrics={depth:'柱高：实例深度和（辅助量）','depth-flat':'面积：当前范围内的相对实例数（0.75 次幂） · 颜色：深度 · 流带：执行权重',count:'数字：关联实例次数'};
+    $('map-metric-caption').textContent=data.unit==='instance'?(view.cumulative?'累积至当前轮 · '+view.runIds.length+' 次运行':view.turn?'当前轮次 · '+view.runIds.length+' 次运行':view.runIds.length?'当前运行':'当前时段')+' · '+(metrics[state.mapMode]??'颜色：源码层级'):'源码引用 · 不代表执行覆盖';
+    return composition;
   }
   const turnMap=new Map(), sessionNumbers=new Map();
   const turnKey=e=>e.turn||e.id.split(':')[0];
@@ -124,7 +161,7 @@
   function cycleButton(turn,r,index,paths){
     const counts=[0,0,0,0,0,r.missing];
     for(const item of r.items)counts[item.level??5]++;
-    const {colors,names}=TestMapView;
+    const {colors,names}=depthPalette;
     const total=counts.reduce((sum,n)=>sum+n,0),segments=[],description=[];
     let angle=0;
     counts.forEach((n,i)=>{
@@ -190,7 +227,7 @@
         if(dataset==='sts2')edits.push(...(root.REVIEW_WRITES[turn.key]??[]));
         edits.sort((a,b)=>Date.parse(a[0])-Date.parse(b[0]));
         let cursor=0;
-        html+='<div class="cycle-legend">'+TestMapView.names.map((label,i)=>'<span title="'+label+'"><i style="background:'+TestMapView.colors[i]+'"></i>'+label.split(' ')[0]+'</span>').join('')+'</div><div class="cycle-grid">';
+        html+='<div class="cycle-legend">'+depthPalette.names.map((label,i)=>'<span title="'+label+'"><i style="background:'+depthPalette.colors[i]+'"></i>'+label.split(' ')[0]+'</span>').join('')+'</div><div class="cycle-grid">';
         runs.forEach((r,i)=>{
           const paths=new Set();
           while(cursor<edits.length&&Date.parse(edits[cursor][0])<=Date.parse(r.start))paths.add(edits[cursor++][1]);
@@ -204,7 +241,7 @@
     if(grid){fitCycles(grid);gridObserver.observe(grid);}
     $('previous-dialogue').onclick=()=>{if(previous)selectTurn(previous.key);};
     $('next-dialogue').onclick=()=>{if(next)selectTurn(next.key);};
-    host.querySelectorAll('[data-turn-run]').forEach(b=>b.onclick=()=>{state.file=null;selectRun(b.dataset.turnRun);});
+    host.querySelectorAll('[data-turn-run]').forEach(b=>b.onclick=()=>selectRun(b.dataset.turnRun));
   }
   function selectTurn(key){
     const turn=turnMap.get(key);
@@ -277,10 +314,15 @@
     const claim=data.claims.find(c=>c.id===view.claim),run=view.runIds.length===1?data.runById.get(view.runIds[0]):null;
     let html='<div class="detail">';
     $('detail-kind').textContent=state.file?'文件':view.cumulative?'累积播放':view.turn?'对话轮次':claim?'声明':run?'运行':'';
-    if(state.file){
+    if(islandFlow?.hasSelection())html+=islandFlow.detail();
+    if(depthComposition?.depth!=null){
+      html+='<div class="depth-evidence-title">'+E(depthPalette.names[depthComposition.depth])+' · '+depthComposition.evidence.length+' 条执行</div>';
+      html+=instanceList(depthComposition.evidence);
+    }else if(state.file){
       const f=M.files.get(state.file),s=mapSnapshot?.stats.get(state.file);
       html+='<div class="detail-path">'+E(f?.path??state.file)+'</div><div class="detail-meta">'+(f?.side==='test'?'测试文件':'项目文件')+' · 与左侧相同运行范围</div><div class="inspector-numbers"><div><strong>'+agg.filtered.length+'</strong><span>'+units+'（含推断）</span></div><div><strong>'+new Set(agg.filtered.map(r=>r.run.id)).size+'</strong><span>关联运行</span></div></div>';
-      if(s)html+='<p class="detail-note">源码层级分布：'+s.histogram.map((n,i)=>n?(i===5?'未知':'D'+i)+' × '+n:'').filter(Boolean).join(' · ')+'</p>';
+      if(islandFlow&&s&&data.unit==='instance')html+=islandFlow.fileDepth(s);
+      else if(s)html+='<p class="detail-note">源码层级分布：'+s.histogram.map((n,i)=>n?(i===5?'未知':'D'+i)+' × '+n:'').filter(Boolean).join(' · ')+'</p>';
       if(data.unit==='instance')html+='<p class="detail-note">关联来自源码调用，不表示动态覆盖。相同测试在不同运行中会重复计数。</p>';
       html+=instanceList(agg.filtered);
       if(data.unit!=='instance'&&f){const d=TestEvidence.depth(f,info(),eventIndex,view.session,M);html+='<div class="inspector-section"><h3>源码层级依据</h3><p class="detail-note">'+E(d.reason)+'</p><pre>'+E(d.hits.join('\n'))+'</pre></div>';}
@@ -294,12 +336,12 @@
       if(!claim.candidates.length)html+='<p class="detail-note">未找到可关联候选；不回退为全部运行。</p>';
       for(const id of claim.candidates){const r=data.runById.get(id);html+='<button class="candidate-button" data-candidate="'+E(id)+'" aria-pressed="'+view.runIds.includes(id)+'">'+E(cycleLabels.get(id))+' · '+runLabel(r)+' · '+time(r.time)+'<br><span class="detail-note">'+r.items.length+' 个身份条目 · 未定位 '+r.missing+'</span></button>';}
       html+='</div><div class="inspector-section"><h3>原始定位</h3><p class="detail-path">'+E(claim.source?.source_id??'未提供')+'</p><p class="detail-note">第 '+E(claim.source?.line??'?')+' 行 · '+E(claim.turn_id)+'</p></div>';
-      if(run)html+=runSummary(run);
+      if(run)html+=runSummary(run)+(islandFlow?instanceList(agg.filtered):'');
     }else if(run){html+=runSummary(run)+instanceList(agg.filtered);}
     else if(state.edge?.length){
       const links=mapSnapshot?.activeRefs??TestEvidence.refs(M,info(),eventIndex,view.session);html+='<h3>引用依据</h3>';
       for(const e of links.filter(e=>state.edge.includes(e.id)))html+='<div class="inspector-section"><p class="detail-path">'+E(e.source)+' → '+E(e.target)+'</p>'+e.evidence.map(ev=>'<pre>'+E(ev.excerpt)+'</pre>').join('')+'</div>';
-    }else{
+    }else if(!islandFlow?.hasSelection()&&!depthComposition){
       html+='<div class="selection-empty">选择声明、运行或文件<div class="mini-rule"></div><span>◇ 时间轴：声明与执行关系<br>对话轮次详情：修改与测试循环</span></div><div class="inspector-section"><h3>当前数据范围</h3><p class="detail-note">'+agg.scope.length+' 次运行 · '+data.claims.filter(c=>ReviewData.inRange(c,view)).length+' 条声明<br>全部导出记录保留；空白表示未保存执行证据。</p></div>';
     }
     html+='</div>';$('detail').innerHTML=html;
@@ -307,6 +349,7 @@
     $('detail').querySelectorAll('[data-turn-detail-run]').forEach(el=>el.onclick=()=>selectRun(el.dataset.turnDetailRun));
     $('detail').querySelectorAll('[data-open-instance]').forEach(el=>el.onclick=()=>{view.item=el.dataset.openInstance;render();});
     bindFiles($('detail'));
+    islandFlow?.bindDetail($('detail'),agg.filtered,instanceList);
   }
   function runSummary(r){
     let html='<div class="detail-path">'+runLabel(r)+' · '+time(r.time)+'</div><div class="detail-meta">'+E(r.id)+'</div><div class="inspector-numbers"><div><strong>'+r.items.length+'</strong><span>身份条目（含推断）</span></div><div><strong>'+r.missing+'</strong><span>摘要通过身份未定</span></div></div>';
@@ -315,6 +358,7 @@
     return html;
   }
   function instanceList(rows){
+    if(islandFlow)return islandFlow.instances(rows,time,runLabel,tierNames,resultNames);
     const selected=view.item?rows.filter(x=>x.item.identity===view.item):rows;
     let html='<div class="inspector-section"><h3>实例与来源 · '+selected.length+'</h3><div class="evidence-list">';
     for(const {run:r,item:i} of selected.slice(0,60))html+='<button data-open-instance="'+E(i.identity)+'">'+E(i.identity)+'<small>'+runLabel(r)+' · '+E(tierNames[i.tier]??i.tier)+' · '+E(resultNames[i.result]??i.result)+'</small></button>';
@@ -326,16 +370,18 @@
     return html+'</div>';
   }
   $('review-dataset').value=dataset;$('review-dataset').onchange=e=>{const url=new URL(location.href);url.searchParams.set('dataset',e.target.value);location.href=url.href;};
-  $('original-link').href='review.html?dataset='+dataset;
+  $('original-link').href=(islandFlow?'index.html':'review.html')+'?dataset='+dataset;
+  if($('island-flow-link'))$('island-flow-link').href='island-flow.html?dataset='+dataset;
   $('review-session').innerHTML='<option value="all">全部会话</option>'+[...M.sessions.values()].map(s=>'<option value="'+E(s.id)+'">'+s.code+'</option>').join('');
   $('review-session').onchange=e=>{view.session=e.target.value;setRange(data.min,data.max);};
   $('data-counts').textContent=M.events.length.toLocaleString()+' 记录 / '+M.sessions.size+' 会话';
-  $('review-reset').onclick=()=>{manualTurn=null;stop();Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});state.file=null;state.edge=null;state.mapBox=null;$('review-session').value='all';render();};
-  $('clear-selection').onclick=()=>{stop();manualTurn=null;view.turn=null;view.cumulative=false;view.runIds=[];view.claim=null;view.item=null;view.clock=view.range[1];state.file=null;state.edge=null;render();};
-  $('clear-file').onclick=()=>{state.file=null;state.edge=null;view.item=null;render();};
-  $('map-fit').onclick=()=>{state.mapBox=null;render();};
-  ['show-refs','show-types'].forEach(id=>$(id).onchange=render);
-  document.querySelectorAll('[data-map-mode]').forEach(el=>el.onclick=()=>{state.mapMode=el.dataset.mapMode;state.mapBox=null;render();});
+  $('review-reset').onclick=()=>{manualTurn=null;stop();clearDepth();Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});state.file=null;state.edge=null;state.mapBox=null;islandFlow?.clear();$('review-session').value='all';render();};
+  $('clear-selection').onclick=()=>{stop();clearDepth();manualTurn=null;view.turn=null;view.cumulative=false;view.runIds=[];view.claim=null;view.item=null;view.clock=view.range[1];state.file=null;state.edge=null;islandFlow?.clear();render();};
+  $('clear-file').onclick=()=>selectFile(null);
+  if($('map-fit'))$('map-fit').onclick=()=>{state.mapBox=null;render();};
+  ['show-refs','show-types'].forEach(id=>{if($(id))$(id).onchange=render;});
+  if(flatModeButton)flatModeButton.hidden=data.unit!=='instance';
+  document.querySelectorAll('[data-map-mode]').forEach(el=>el.onclick=()=>{clearDepth();state.mapMode=el.dataset.mapMode;state.mapBox=null;render();});
   $('map-zoom').onclick=()=>{$('map-zoom').closest('.panel').classList.toggle('is-zoomed');render();};
   $('inspector-toggle').onclick=()=>{document.body.classList.toggle('inspector-collapsed');};
   $('time-all').onclick=()=>setRange(data.min,data.max);

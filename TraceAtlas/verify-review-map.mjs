@@ -79,6 +79,37 @@ test('Island bundles reconcile actual file pairs and execution counts without in
   for(const b of groups.files){assert.equal(b.count,b.pairs.reduce((n,e)=>n+e.count,0));assert.ok(b.pairs.every(e=>m.files.get(e.source)?.atlasGroup===b.source&&m.files.get(e.target)?.atlasGroup===b.target));}
   assert.ok(groups.files.length<expected.length);
 });
+test('Depth histograms on links and bundles reconcile with raw rows per level',()=>{
+  const raw=new Map();for(const {item:i} of agg.filtered)if(m.files.get(i.file.toLowerCase())?.side==='test')for(const p of Object.keys(i.targets)){
+    const id=i.file.toLowerCase()+'→'+p.toLowerCase()+'@'+(i.level??5);raw.set(id,(raw.get(id)||0)+1);
+  }
+  for(const e of content.fileLinks){assert.equal(e.histogram.reduce((a,b)=>a+b,0),e.count);e.histogram.forEach((n,l)=>assert.equal(n,raw.get(e.source+'→'+e.target+'@'+l)||0));}
+  const groups=X.bundles(m,content);
+  for(const b of groups.files){
+    assert.equal(b.histogram.reduce((a,b)=>a+b,0),b.count);
+    const perLevel=[0,0,0,0,0,0];for(const e of b.pairs)e.histogram.forEach((n,l)=>perLevel[l]+=n);
+    b.histogram.forEach((n,l)=>assert.equal(n,perLevel[l]));
+  }
+});
+test('Cross-island flows in current data only run test -> product; the depth divider sits between the lanes',()=>{
+  const groups=X.bundles(m,content);
+  assert.ok(groups.files.length>0);
+  for(const b of groups.files){assert.equal(m.atlas.byGroup.get(b.source).side,'test');assert.equal(m.atlas.byGroup.get(b.target).side,'product');}
+  assert.ok(m.atlas.divider&&m.atlas.divider.width===26);
+  for(const g of m.atlas.groups){
+    if(g.side==='test')assert.ok(g.x+g.radius<m.atlas.divider.x,'test islands stay left of the divider');
+    else assert.ok(g.x-g.radius>m.atlas.divider.x+m.atlas.divider.width,'product islands stay right of the divider');
+  }
+});
+test('Squircle island outlines stay replay-stable and keep every file seed inside',()=>{
+  for(const g of m.atlas.groups){
+    const outline=c.ReviewAreaLayout.islandOutline(g);
+    assert.ok(outline.length>=12&&outline.flat().every(Number.isFinite));
+    for(const f of g.files){const p=m.atlas.positions.get(f.path.toLowerCase());assert.ok(c.ReviewMapTerrain.inside(outline,p.x,p.y),'seed inside outline for '+g.name);}
+  }
+  const g=m.atlas.groups[0];
+  assert.equal(JSON.stringify(c.ReviewAreaLayout.islandOutline(g)),JSON.stringify(c.ReviewAreaLayout.islandOutline(g)),'same island keeps the same outline');
+});
 test('Every file has a finite clipped Voronoi cell containing its fixed seed',()=>{
   assert.equal(m.terrain.cells.size,m.atlas.positions.size);
   for(const cell of m.terrain.cells.values()){
@@ -97,7 +128,7 @@ test('Merged region boundaries omit same-group interior edges and stay stable ac
   assert.ok(m.terrain.boundaries.every(e=>e.owners.length===1||e.owners.some(o=>o.group!==e.owners[0].group)));
   const second=c.ReviewMapTerrain.build(m);assert.equal(JSON.stringify([...second.cells]),JSON.stringify([...m.terrain.cells]));
 });
-test('Weighted file polygons meet one common area scale, remain inside their islands and preserve zero-count files',()=>{
+test('Ordered rectangular file tiles meet one common area scale, remain inside their islands and preserve zero-count files',()=>{
   const events=[...m.events].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)||a.index-b.index),eventIndex=new Map(events.map((e,i)=>[e.id,i])),ctx={M:m,eventIndex,mapCutoffInfo:()=>({index:events.length-1,event:events.at(-1)})};
   for(const selection of [view,{...view,runIds:[d.runs[0].id]},{...view,turn:'empty',runIds:[]}]){
     const snapshot=R.mapStats(d,selection,ctx),map=c.ReviewAreaLayout.layout(m,snapshot.stats);
@@ -105,11 +136,13 @@ test('Weighted file polygons meet one common area scale, remain inside their isl
     assert.equal(c.ReviewAreaLayout.layout(m,snapshot.stats),map,'Identical scopes reuse cached geometry');
     for(const cell of map.cells.values()){
       assert.ok(Math.abs(cell.targetArea-(map.minimum+map.unit*cell.count))<.00001);
-      assert.ok(cell.points.length>=3&&cell.points.flat().every(Number.isFinite));
+      assert.equal(cell.points.length,4,'every file tile is a rectangle');
+      assert.equal(new Set(cell.points.map(p=>p[0])).size,2);assert.equal(new Set(cell.points.map(p=>p[1])).size,2);
+      assert.ok(cell.points.flat().every(Number.isFinite));
       assert.ok(c.ReviewMapTerrain.inside(cell.points,cell.x,cell.y));
       assert.ok(cell.points.every(p=>c.ReviewMapTerrain.inside(map.groups.get(cell.group).points,...p)));
     }
-    for(const [id,g] of map.groups){const all=[...map.cells.values()].filter(c=>c.group===id);assert.ok(Math.abs(all.reduce((n,c)=>n+c.area,0)-g.area)<.001);}
+    for(const [id,g] of map.groups){assert.equal(g.method,'ordered-treemap');assert.ok(g.error<1e-9);const all=[...map.cells.values()].filter(c=>c.group===id);assert.ok(Math.abs(all.reduce((n,c)=>n+c.area,0)-g.area)<.001);}
   }
 });
 test('Power-area solver handles unequal synthetic areas and exact polygon fallback safely',()=>{

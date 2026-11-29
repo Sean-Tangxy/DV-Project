@@ -39,11 +39,11 @@ try{
  const newer=await evaluate(`(()=>{const link=document.getElementById('original-link');return {label:link.textContent,url:link.href};})()`);
  assert.equal(newer.label,'新版');assert.ok(newer.url.includes('review.html?dataset=sts2'));
  await evaluate(`document.getElementById('original-link').click()`);
- for(let i=0;i<150;i++){if(await evaluate('Boolean(globalThis.researchWorkspace&&document.querySelector("[data-pick-topic]"))'))break;await wait(100);}
- assert.ok(await evaluate('Boolean(document.querySelector("[data-pick-topic]")&&document.getElementById("original-link").href.includes("index.html?dataset=sts2"))'));
- await evaluate(`document.getElementById('original-link').click()`);
- for(let i=0;i<150;i++){if(await evaluate('Boolean(globalThis.researchWorkspace&&document.querySelector("#timeline svg")&&document.querySelector("[data-map-mode=depth]"))'))break;await wait(100);}
- assert.ok(await evaluate('!document.querySelector("[data-pick-topic]")&&researchWorkspace.data.runs.length===888'));
+for(let i=0;i<150;i++){if(await evaluate('Boolean(globalThis.researchWorkspace&&document.querySelector("[data-pick-bundle]"))'))break;await wait(100);}
+assert.ok(await evaluate('Boolean(document.querySelector("[data-pick-bundle]")&&document.getElementById("original-link").href.includes("index.html?dataset=sts2"))'));
+await evaluate(`document.getElementById('original-link').click()`);
+for(let i=0;i<150;i++){if(await evaluate('Boolean(globalThis.researchWorkspace&&document.querySelector("#timeline svg")&&document.querySelector("[data-map-mode=depth]"))'))break;await wait(100);}
+assert.ok(await evaluate('!document.querySelector("[data-pick-bundle]")&&researchWorkspace.data.runs.length===888'));
  tests.push('Latest and previous versions link both ways with dataset preserved');
 
  const turnLink=await evaluate(`(()=>{

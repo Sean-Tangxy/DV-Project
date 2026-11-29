@@ -35,3 +35,30 @@ main.research-grid{display:grid;flex:1;min-height:0;padding:8px;gap:8px;grid-tem
 
 #play-mode{font:inherit;font-size:10px;color:#69768b;border:1px solid var(--line);border-radius:2px;background:#fff;padding:1px 3px;min-height:22px;max-width:90px}
 .turn-nav button:disabled{opacity:.4;cursor:default}
+
+/* Depth ribbons in the flat file-island view. */
+.flat-depth-route{opacity:.54;cursor:pointer}
+.flat-depth-route.is-active{opacity:.96}
+.flat-depth-route.is-muted{opacity:.07}
+.flat-depth-missing text{font-size:12px;text-anchor:middle;fill:#435969;paint-order:stroke;stroke:#fcfcfe;stroke-width:3px;stroke-linejoin:round}
+.flat-depth-missing rect{fill:#e4eaf0}
+
+.depth-island,.island-label[data-depth-island],.flat-depth-route[data-depth-route]{cursor:pointer}
+.island-label[data-depth-island]{pointer-events:auto}
+.depth-island:hover,.depth-island:focus-visible{stroke:#779ba6}
+.flat-depth-route[data-depth-route]:hover,.flat-depth-route[data-depth-route]:focus-visible{opacity:.9}
+#depth-inspector{flex:none;padding:8px 10px;border-bottom:1px solid var(--line);color:#374958}
+#depth-inspector[hidden],.inspector-collapsed #depth-inspector{display:none}
+.depth-panel-head{display:flex;justify-content:space-between;align-items:start;gap:8px;margin-bottom:6px}
+.depth-panel-head>div{min-width:0}
+.depth-panel-head h3{margin:0;font-size:12px;font-weight:650}
+.depth-context{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:#697782}
+.depth-composition{height:12px;display:flex;gap:1px;border-radius:3px;overflow:hidden}
+.depth-composition button{min-width:0;padding:0;border:0;border-radius:0;min-height:0}
+.depth-composition button[aria-pressed=true]{box-shadow:inset 0 0 0 2px #354e5c}
+.depth-counts{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;margin:3px 0 6px}
+.depth-counts button{border:0;border-radius:2px;background:transparent;font-size:10px;color:#435663;padding:2px 0;min-height:17px;white-space:nowrap}
+.depth-counts button[disabled]{opacity:.55}
+.depth-counts button[aria-pressed=true]{background:#ddeaf0;color:#192c38;font-weight:700}
+.depth-counts i{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:3px}
+.depth-evidence-title{font-weight:650}

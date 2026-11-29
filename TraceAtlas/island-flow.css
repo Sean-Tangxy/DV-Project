@@ -1,0 +1,64 @@
+.island-flow-workspace .research-grid {
+  grid-template-columns: minmax(255px, 20%) minmax(0, 1fr) minmax(245px, 20%);
+}
+.island-flow-workspace .research-grid .map-scroll {
+  display: grid;
+  place-items: stretch;
+  background: #f9fbfa;
+}
+.flow-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.flow-svg text {
+  text-anchor: middle;
+  pointer-events: none;
+  user-select: none;
+}
+.flow-region { fill: #233c43; font-size: 16px; font-weight: 650; }
+.flow-island path { fill: #e3f0ef; }
+.flow-island.product path { fill: #e9efe5; }
+.flow-island text { fill: #3a535a; font-size: 13px; font-weight: 620; }
+.flow-island tspan { fill: #647d80; font-size: 11px; font-weight: 450; }
+.flow-shelf text { font-size: 10px; }
+.flow-shelf tspan { font-size: 9px; }
+.flow-file polygon { fill: #a5bfbd; opacity: .8; }
+.flow-file.product polygon { fill: #aec1a5; }
+.flow-file.active polygon { fill: #3f7578; opacity: 1; }
+.flow-file.product.active polygon { fill: #658260; }
+.flow-file circle { fill: transparent; }
+.flow-file:hover polygon, .flow-file:focus-visible polygon, .flow-file.selected polygon {
+  fill: #193f48;
+  opacity: 1;
+}
+.flow-band { opacity: .38; }
+.flow-band.is-active { opacity: .87; }
+.flow-band.is-dim { opacity: .08; }
+.flow-svg [role=button] { cursor: pointer; }
+.flow-svg [role=button]:focus-visible { outline: 2px solid #496b70; outline-offset: 3px; }
+.flow-depth text {
+  fill: #364550;
+  font-size: 12px;
+  font-weight: 620;
+  paint-order: stroke;
+  stroke: #f9fbfa;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.flow-missing rect { fill: #e9edef; }
+.flow-missing text { fill: #475961; font-size: 12px; }
+.island-flow-workspace #map-metric-caption { color: #506871; white-space: normal; }
+.island-flow-workspace #map-legend { color: #60787d; }
+.flow-inspection ul { padding-left: 15px; color: #526575; }
+.flow-inspection li { margin: 4px 0; }
+.flow-file-list { display: grid; gap: 3px; margin-top: 5px; }
+.flow-file-list button { text-align: left; overflow-wrap: anywhere; }
+.flow-mini-depth { display: flex; height: 7px; border-radius: 3px; overflow: hidden; }
+.flow-mini-legend { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; color: #526575; font-size: 10px; }
+.flow-mini-legend i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; }
+#flow-instances input { width: 100%; padding: 4px 6px; margin-bottom: 5px; }
+@media (max-width: 860px) {
+  .island-flow-workspace .research-grid { grid-template-columns: 245px minmax(0, 1fr); }
+}

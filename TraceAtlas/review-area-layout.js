@@ -63,14 +63,63 @@
     if(error(areas)>.02){polygons=partition(sites,targets,domain);return {polygons,method:'convex-treemap',error:error(polygons.map(area)),iterations};}
     return {polygons,method:'power',error:error(areas),iterations};
   }
+  const hashName=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0)/4294967296;};
+  function convexHull(ps){
+    const pts=[...ps].sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
+    const lower=[];for(const p of pts){while(lower.length>=2&&cross(lower.at(-2),lower.at(-1),p)<=1e-12)lower.pop();lower.push(p);}
+    const upper=[];for(const p of [...pts].reverse()){while(upper.length>=2&&cross(upper.at(-2),upper.at(-1),p)<=1e-12)upper.pop();upper.push(p);}
+    return lower.slice(0,-1).concat(upper.slice(0,-1));
+  }
+  // Regular squircle outline: a superellipse with exponent 4 reads as a rounded rectangle.
+  // It contains the circle of the same radius, so every file seed stays inside; the shape is
+  // identical across islands except for scale, making area differences easier to compare.
+  function islandOutline(g){
+    const radius=g.radius-7,n=32,exponent=.5;
+    const points=Array.from({length:n},(_,i)=>{const a=i*2*Math.PI/n,c=Math.cos(a),s=Math.sin(a);return [g.x+Math.sign(c)*Math.pow(Math.abs(c),exponent)*radius,g.y+Math.sign(s)*Math.pow(Math.abs(s),exponent)*radius];});
+    return convexHull(points);
+  }
+  // Ordered squarified treemap: every file is an axis-aligned rectangle. Larger files are
+  // placed first, so the layout has a stable visual ranking instead of an irregular mosaic.
+  function orderedTreemap(sites,targets,domain){
+    const xs=domain.map(p=>p[0]),ys=domain.map(p=>p[1]),initial={x:Math.min(...xs),y:Math.min(...ys),w:Math.max(...xs)-Math.min(...xs),h:Math.max(...ys)-Math.min(...ys)};
+    const order=sites.map((s,i)=>i).sort((a,b)=>targets[b]-targets[a]||sites[a].key.localeCompare(sites[b].key)),polygons=Array(sites.length);
+    const rectangle=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+    function place(indices,rect){
+      if(!indices.length)return;
+      if(indices.length===1){polygons[indices[0]]=rectangle(rect.x,rect.y,rect.w,rect.h);return;}
+      const vertical=rect.w>=rect.h,side=vertical?rect.h:rect.w,row=[];let rowSum=0,best=Infinity;
+      for(const index of indices){
+        const values=row.concat(index),sum=rowSum+targets[index],max=Math.max(...values.map(i=>targets[i])),min=Math.min(...values.map(i=>targets[i]));
+        const worst=Math.max(side*side*max/(sum*sum),sum*sum/(side*side*min));
+        if(row.length&&worst>best)break;
+        row.push(index);rowSum=sum;best=worst;
+      }
+      const thickness=rowSum/(vertical?rect.h:rect.w);let offset=0;
+      for(let i=0;i<row.length;i++){
+        const index=row[i],length=targets[index]/thickness,end=i===row.length-1?(vertical?rect.y+rect.h:rect.x+rect.w):(vertical?rect.y:rect.x)+offset+length;
+        if(vertical)polygons[index]=rectangle(rect.x,rect.y+offset,thickness,end-(rect.y+offset));
+        else polygons[index]=rectangle(rect.x+offset,rect.y,end-(rect.x+offset),thickness);
+        offset+=length;
+      }
+      if(vertical)place(indices.slice(row.length),{x:rect.x+thickness,y:rect.y,w:rect.w-thickness,h:rect.h});
+      else place(indices.slice(row.length),{x:rect.x,y:rect.y+thickness,w:rect.w,h:rect.h-thickness});
+    }
+    place(order,initial);
+    const errors=polygons.map((p,i)=>Math.abs(area(p)-targets[i])/targets[i]);
+    return {polygons,method:'ordered-treemap',error:Math.max(...errors),iterations:0};
+  }
   function prepare(M,data){
     const capacity=new Map([...M.atlas.positions.keys()].map(k=>[k,0]));
     const add=k=>{if(capacity.has(k))capacity.set(k,capacity.get(k)+1);};
     for(const r of data.runs)for(const item of r.items){const key=item.file.toLowerCase();if(!capacity.has(key))continue;add(key);for(const target of Object.keys(item.targets))add(target.toLowerCase());}
     const minimum=90,templates=new Map(),limits=[];
     for(const g of M.atlas.groups){
-      const radius=g.radius-7,points=Array.from({length:12},(_,i)=>{const a=(i+.13)*Math.PI/6;return [g.x+Math.cos(a)*radius,g.y+Math.sin(a)*radius];}),total=area(points),count=g.files.reduce((n,f)=>n+capacity.get(f.path.toLowerCase()),0);
-      templates.set(g.name,{points,area:total,count});if(count)limits.push((total-minimum*g.files.length)/count);
+      const points=islandOutline(g),extent=Math.max(...points.map(p=>Math.abs(p[0]-g.x))),half=extent*Math.pow(2,-.25);
+      // This square is the largest centered axis-aligned square inside the exponent-4 squircle.
+      const tilePoints=[[g.x-half,g.y-half],[g.x+half,g.y-half],[g.x+half,g.y+half],[g.x-half,g.y+half]];
+      const count=g.files.reduce((n,f)=>n+capacity.get(f.path.toLowerCase()),0);
+      templates.set(g.name,{points,tilePoints,area:area(tilePoints),count});if(count)limits.push((area(tilePoints)-minimum*g.files.length)/count);
     }
     return {minimum,unit:Math.max(.01,Math.min(...limits)),templates,cache:new Map()};
   }
@@ -81,14 +130,15 @@
     for(const g of M.atlas.groups){
       const files=g.files.filter(f=>stats.has(f.path.toLowerCase()));if(!files.length)continue;
       const template=setup.templates.get(g.name),targets=files.map(f=>setup.minimum+setup.unit*(equal?1:stats.get(f.path.toLowerCase()).count)),total=targets.reduce((a,b)=>a+b,0),factor=Math.sqrt(total/template.area);
-      const domain=template.points.map(p=>[g.x+(p[0]-g.x)*factor,g.y+(p[1]-g.y)*factor]);
-      const sites=files.map(f=>{const p=M.atlas.positions.get(f.path.toLowerCase());return {key:f.path.toLowerCase(),x:g.x+(p.x-g.x)*factor,y:g.y+(p.y-g.y)*factor};});
-      const result=solve(sites,targets,domain);if(result.method!=='power')fallbacks++;maxError=Math.max(maxError,result.error);
+      const scalePoints=points=>points.map(p=>[g.x+(p[0]-g.x)*factor,g.y+(p[1]-g.y)*factor]);
+      const domain=scalePoints(template.tilePoints),outline=scalePoints(template.points);
+      const sites=files.map(f=>({key:f.path.toLowerCase()}));
+      const result=orderedTreemap(sites,targets,domain);maxError=Math.max(maxError,result.error);
       sites.forEach((site,i)=>{const points=result.polygons[i],[x,y]=centroid(points);cells.set(site.key,{key:site.key,group:g.name,side:g.side,x,y,points,path:polygonPath(points),area:area(points),targetArea:targets[i],count:stats.get(site.key).count});});
-      groups.set(g.name,{...g,points:domain,path:polygonPath(domain),area:total,method:result.method,error:result.error});
+      groups.set(g.name,{...g,points:outline,path:polygonPath(outline),area:total,method:result.method,error:result.error});
     }
     const result={cells,groups,minimum:setup.minimum,unit:setup.unit,maxError,fallbacks,key};
     if(setup.cache.size>=30)setup.cache.delete(setup.cache.keys().next().value);setup.cache.set(key,result);return result;
   }
-  root.ReviewAreaLayout={area,centroid,clip,solve,prepare,layout};
+  root.ReviewAreaLayout={area,centroid,clip,solve,orderedTreemap,prepare,layout,islandOutline};
 })(globalThis);

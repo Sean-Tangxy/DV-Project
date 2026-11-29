@@ -43,6 +43,8 @@ try{
  assert.equal(await evaluate('document.querySelectorAll("#file-map circle").length'),0);
  assert.ok(await evaluate(`(()=>{const w=researchWorkspace,g=w.model.activeAreaGeometry;return [...document.querySelectorAll('.review-area-island')].every(e=>e.getAttribute('stroke-width')==='.65')&&[...document.querySelectorAll('[data-file]')].every(e=>Number(e.getAttribute('stroke-width'))===.65)&&g.cells.size===document.querySelectorAll('[data-file]').length&&g.maxError<=.021&&[...document.querySelectorAll('[data-file]')].every(e=>Math.abs(Number(e.dataset.targetArea)-(g.minimum+g.unit*Number(e.dataset.areaCount)))<.00001);})()`));
  tests.push('Area and dominant color are encoded directly in file polygons, with one fixed count scale and no circle glyphs');
+ assert.ok(await evaluate(`(()=>{const g=researchWorkspace.model.activeAreaGeometry;return [...g.groups.values()].every(x=>x.method==='ordered-treemap')&&[...g.cells.values()].every(c=>c.points.length===4&&new Set(c.points.map(p=>p[0])).size===2&&new Set(c.points.map(p=>p[1])).size===2)&&document.querySelectorAll('#file-map .review-file-label').length>0;})()`));
+ tests.push('Island interiors use ordered rectangular tiles and expose file names where space permits');
  const originalGeometry=await evaluate('researchWorkspace.model.activeAreaGeometry.key');
  await evaluate(`document.querySelector('[data-expand-tree="all"]').click()`);
  assert.ok(await evaluate(`(()=>{const w=researchWorkspace,files=w.model.atlas.groups.filter(g=>g.side==='test').flatMap(g=>g.files);return document.querySelectorAll('[data-tree-class]').length===w.model.atlas.groups.filter(g=>g.side==='test').length&&document.querySelectorAll('[data-tree-file]').length===files.length&&new Set([...document.querySelectorAll('[data-tree-file]')].map(e=>e.dataset.treeFile)).size===files.length;})()`));
@@ -54,9 +56,44 @@ try{
  await capture('review-area-file.png');
  await evaluate(`document.getElementById('review-reset').click();document.querySelector('[data-expand-tree="none"]').click()`);
  assert.equal(await evaluate('document.querySelectorAll("[data-tree-file]").length'),0);
- const overviewLinks=await evaluate(`(()=>{const w=researchWorkspace,c=ReviewMapModel.content(w.aggregate(),null,w.model),b=ReviewMapModel.bundles(w.model,c);return {drawn:document.querySelectorAll('[data-pick-bundle]').length,expected:b.files.length,pairs:c.fileLinks.length};})()`);
- assert.equal(overviewLinks.drawn,overviewLinks.expected);assert.ok(overviewLinks.drawn<overviewLinks.pairs);
- const chosenBundle=await evaluate(`(()=>{const el=document.querySelector('[data-pick-bundle]');el.dispatchEvent(new MouseEvent('click',{bubbles:true}));return el.dataset.pickBundle;})()`);
+assert.ok(await evaluate(`(()=>{const index=document.getElementById('file-index'),panel=index.closest('.inspector-panel'),map=document.querySelector('#file-map');return panel&&map&&!map.querySelector('foreignObject')&&!map.querySelector('.review-file-tree')&&index.querySelector('.review-file-tree')&&document.getElementById('detail').closest('.inspector-panel')===panel;})()`));
+tests.push('File index lives in the right inspector panel, not in the map SVG');
+const overviewLinks=await evaluate(`(()=>{const w=researchWorkspace,c=ReviewMapModel.content(w.aggregate(),null,w.model),b=ReviewMapModel.bundles(w.model,c),drawn=[...document.querySelectorAll('[data-pick-bundle]')];return {drawn:drawn.length,unique:new Set(drawn.map(e=>e.dataset.pickBundle)).size,expected:b.files.length,pairs:c.fileLinks.length};})()`);
+assert.equal(overviewLinks.unique,overviewLinks.expected);assert.ok(overviewLinks.unique<overviewLinks.pairs);
+const sankey=await evaluate(`(()=>{
+  const w=researchWorkspace,agg=PytestDepth.update(w.ctx()).aggregate,c=ReviewMapModel.content(agg,null,w.model),b=ReviewMapModel.bundles(w.model,c),geometry=w.model.activeAreaGeometry;
+  const triples=[];
+  for(const bundle of b.files){
+    const sg=geometry.groups.get(bundle.source),tg=geometry.groups.get(bundle.target);
+    if(!sg||!tg||sg.side!=='test'||tg.side==='test')continue;
+    bundle.histogram.forEach((n,level)=>{if(n>0)triples.push({id:bundle.id+'@'+level,level,count:n});});
+  }
+  const groups=[...document.querySelectorAll('[data-triple]')];
+  const paths=[...document.querySelectorAll('[data-triple] path')];
+  const segs=[...document.querySelectorAll('.review-rail-seg')].map(r=>({level:Number(r.dataset.railLevel),y:Number(r.getAttribute('y')),height:Number(r.getAttribute('height')),count:Number(r.querySelector('title').textContent.match(/· (\\d+) 条/)?.[1]||0)}));
+  const ticks=document.querySelectorAll('#file-map rect[height="2"][fill="#E2E8EE"]').length;
+  const railSpan=segs.length?Math.max(...segs.map(s=>s.y+s.height))-Math.min(...segs.map(s=>s.y)):0;
+  return {expected:triples.length,groups:groups.length,paths:paths.length,segs,ticks,railSpan,dividerWidth:w.model.atlas.divider.width,expectedIds:triples.map(t=>t.id).sort(),actualIds:groups.map(g=>g.dataset.triple).sort()};
+})()`);
+if(sankey.expected!==sankey.groups)console.log('SANKEY DEBUG',JSON.stringify({expected:sankey.expectedIds,actual:sankey.actualIds},null,2));
+assert.equal(sankey.groups,sankey.expected);assert.equal(sankey.paths,sankey.expected*2);assert.equal(sankey.segs.length+sankey.ticks,6);
+assert.equal(sankey.dividerWidth,26);assert.ok(sankey.railSpan>120,'depth rail uses an extended vertical span');
+for(const seg of sankey.segs)assert.ok(seg.height>0&&seg.count>0);
+tests.push('Three-layer sankey draws two bands per depth triple, six depth segments and a narrow vertically extended divider');
+const hoverOk=await evaluate(`(()=>{
+  const el=document.querySelector('[data-triple]');if(!el)return true;
+  el.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));
+  const hot=document.querySelectorAll('[data-triple="'+el.dataset.triple+'"].is-hot').length;
+  const paths=el.querySelectorAll('path').length;
+  el.dispatchEvent(new PointerEvent('pointerout',{bubbles:true}));
+  return hot===1&&paths===2;
+})()`);
+assert.ok(hoverOk);tests.push('Hovering one sankey group highlights its two paired bands through the shared triple id');
+await evaluate(`researchWorkspace.selectFile(${JSON.stringify(treeFile)})`);
+assert.ok(await evaluate(`document.querySelectorAll('[data-file-link]').length>0&&document.querySelectorAll('[data-triple]').length===0`));
+await evaluate(`document.getElementById('review-reset').click()`);
+tests.push('Selecting a file switches from sankey flows to actual file-pair detail lines');
+const chosenBundle=await evaluate(`(()=>{const el=document.querySelector('[data-pick-bundle]');el.dispatchEvent(new MouseEvent('click',{bubbles:true}));return el.dataset.pickBundle;})()`);
  assert.equal(await evaluate('researchWorkspace.state.bundle'),chosenBundle);assert.equal(await evaluate('document.getElementById("detail-kind").textContent'),'岛间关联');
  await evaluate(`document.getElementById('review-reset').click()`);
  tests.push('Expandable class-file index lists every test once, scrolls independently, reconciles statistics and selects the same file polygon');
