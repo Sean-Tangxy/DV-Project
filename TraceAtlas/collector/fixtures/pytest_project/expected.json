@@ -1,0 +1,9 @@
+{
+  "args": ["-q", "-k", "not excluded"],
+  "collected": 11,
+  "deselected": 1,
+  "executions": 10,
+  "outcomes": {"passed": 3, "failed": 1, "error": 2, "skipped": 1, "xfailed": 1, "xpassed": 2},
+  "depths": {"D1": 2, "D2": 1, "unknown": 7},
+  "exit_code": 1
+}

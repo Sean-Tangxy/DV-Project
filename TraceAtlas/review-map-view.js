@@ -1,179 +1,384 @@
 (function(root){
   'use strict';
   const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const palette=['#5b99c5','#faa256','#badaba','#f0afaf','#c2bfd7','#cde0cc','#f7bfbf','#b1ddf0'];
-  const colors=[palette[5],palette[0],palette[4],palette[1],palette[2],palette[7]];
+  const colors=['#a7b0c2','#B6CEDA','#76A9B2','#3C7E8E','#225465','#dce1eb'];
   const names=['D0 静态','D1 逻辑','D2 替身／进程','D3 引擎','D4 界面','未知'];
-  const failureColor=palette[3],ink='#6D8193';
-  const curve=(a,b)=>'M'+a+'C'+[(a[0]+b[0])/2,a[1],(a[0]+b[0])/2,b[1],...b].join(',');
-  const short=(s,n)=>s.length>n?'…'+s.slice(-(n-1)):s;
-  // Horizontal scan of an island outline: the extreme intersection x at height y (side +1 right / -1 left).
-  function edgeX(points,y,side){
-    let best=null;
-    for(let i=0;i<points.length;i++){
-      const a=points[i],b=points[(i+1)%points.length];
-      if((a[1]-y)*(b[1]-y)>0)continue;
-      const dy=b[1]-a[1],t=Math.abs(dy)<1e-9?0:(y-a[1])/dy,x=a[0]+t*(b[0]-a[0]);
-      if(best===null||(side>0?x>best:x<best))best=x;
-    }
-    return best;
+  const baseline=2.5;
+  const testHeight=level=>4+(level??0)*12;
+  const productHeight=(sum,ceiling)=>baseline+Map3D.maxHeight*sum/ceiling;
+  const rgbHex=color=>'#'+color.map(v=>Math.round(v*255).toString(16).padStart(2,'0')).join('');
+  const depthRGB=colors.map(color=>[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255));
+  function blendedDepth(histogram,count){
+    if(!count)return '#c9d2dd';
+    return rgbHex([0,1,2].map(channel=>histogram.reduce((sum,n,i)=>sum+n*depthRGB[i][channel],0)/count));
   }
-  const bandPath=(x1,yt1,yb1,x2,yt2,yb2)=>{const m=(x1+x2)/2;return 'M'+x1.toFixed(2)+','+yt1.toFixed(2)+'C'+m.toFixed(2)+','+yt1.toFixed(2)+' '+m.toFixed(2)+','+yt2.toFixed(2)+' '+x2.toFixed(2)+','+yt2.toFixed(2)+'L'+x2.toFixed(2)+','+yb2.toFixed(2)+'C'+m.toFixed(2)+','+yb2.toFixed(2)+' '+m.toFixed(2)+','+yb1.toFixed(2)+' '+x1.toFixed(2)+','+yb1.toFixed(2)+'Z';};
-  // Three-layer sankey: test island -> depth divider rail -> product island.
-  // Band widths and rail segment heights share one linear scale (count-conserving).
-  function depthRailFlows(M,geometry,connections,state,atlas){
-    const divider=atlas.divider,railX=divider.x,railW=divider.width,top=64,bottom=atlas.box[3]-32,gap=12;
-    let svg='<text class="review-rail-title" x="'+(railX+railW/2)+'" y="33" text-anchor="middle">深度</text>';
-    // Split each bundle by its actual depth histogram; test->test pairs are never drawn (none exist in current data).
-    const triples=[];
-    for(const b of connections.files){
-      const sg=geometry.groups.get(b.source),tg=geometry.groups.get(b.target);
-      if(!sg||!tg||sg.side!=='test'||tg.side==='test')continue;
-      b.histogram.forEach((n,level)=>{if(n>0)triples.push({bundle:b.id,source:b.source,target:b.target,level,count:n});});
-    }
-    if(!triples.length){
-      return svg+'<line x1="'+(railX+railW/2)+'" y1="'+top+'" x2="'+(railX+railW/2)+'" y2="'+bottom+'" stroke="#D8DFE7" stroke-width="1.5" stroke-dasharray="4 5"/><text class="review-rail-label" x="'+(railX+railW/2)+'" y="'+((top+bottom)/2)+'" text-anchor="middle">当前范围无跨岛关联</text>';
-    }
-    const levelTotals=[0,0,0,0,0,0],outBy=new Map(),inBy=new Map();
-    for(const t of triples){levelTotals[t.level]+=t.count;outBy.set(t.source,(outBy.get(t.source)||0)+t.count);inBy.set(t.target,(inBy.get(t.target)||0)+t.count);}
-    const total=levelTotals.reduce((a,b)=>a+b,0);
-    // The linear scale is bounded by the rail height and by each island's usable port span.
-    let k=Math.max(.0005,(bottom-top-gap*5-16)/total);
-    const spanOf=name=>{const ys=geometry.groups.get(name).points.map(p=>p[1]);return (Math.max(...ys)-Math.min(...ys))*.9;};
-    for(const [name,n] of outBy)k=Math.min(k,spanOf(name)/n);
-    for(const [name,n] of inBy)k=Math.min(k,spanOf(name)/n);
-    // Rail segments: D0 at the top down to unknown at the bottom; zero-count levels keep a thin tick.
-    const segs=[];let stack=0;
-    for(let l=0;l<6;l++){const h=levelTotals[l]>0?levelTotals[l]*k:2;segs.push({level:l,y:0,height:h,count:levelTotals[l]});stack+=h;}
-    let y=Math.max(top,Math.min((top+bottom-(stack+gap*5))/2,bottom-stack-gap*5));
-    for(const s of segs){s.y=y;y+=s.height+gap;}
-    for(const s of segs){
-      if(s.count>0)svg+='<rect class="review-rail-seg" data-rail-level="'+s.level+'" x="'+railX+'" y="'+s.y.toFixed(2)+'" width="'+railW+'" height="'+s.height.toFixed(2)+'" fill="'+colors[s.level]+'"><title>'+E(names[s.level])+' · '+s.count+' 条跨岛关联（含重复执行及推断）</title></rect>';
-      else svg+='<rect x="'+railX+'" y="'+s.y.toFixed(2)+'" width="'+railW+'" height="2" fill="#E2E8EE"><title>'+E(names[s.level])+' · 当前范围 0 条</title></rect>';
-      svg+='<text class="review-rail-label" x="'+(railX-8)+'" y="'+(s.y+(s.count>0?s.height/2+4:8)).toFixed(2)+'" text-anchor="end">'+E(names[s.level])+'</text>';
-      if(s.count>0&&s.height>=14)svg+='<text class="review-rail-value" x="'+(railX+railW/2)+'" y="'+(s.y+s.height/2+4).toFixed(2)+'" text-anchor="middle">'+s.count+'</text>';
-    }
-    const segCenter=l=>segs[l].y+segs[l].height/2,centerY=name=>geometry.groups.get(name).y;
-    for(const t of triples)t._w=t.count*k;
-    // Slot allocation: island ports center the stack; rail slots fill each segment exactly (conservation).
-    const srcSlots=new Map(),tgtSlots=new Map(),railIn=new Map(),railOut=new Map();
-    const bySource=new Map(),byTarget=new Map();
-    for(const t of triples){
-      if(!bySource.has(t.source))bySource.set(t.source,[]);bySource.get(t.source).push(t);
-      if(!byTarget.has(t.target))byTarget.set(t.target,[]);byTarget.get(t.target).push(t);
-    }
-    for(const list of bySource.values()){
-      list.sort((a,b)=>segCenter(a.level)-segCenter(b.level)||centerY(a.target)-centerY(b.target)||a.target.localeCompare(b.target));
-      const g=geometry.groups.get(list[0].source),ys=g.points.map(p=>p[1]),h=Math.max(...ys)-Math.min(...ys),cy=g.y,sum=list.reduce((n,t)=>n+t._w,0);
-      let yy=Math.max(cy-.45*h,Math.min(cy-sum/2,cy+.45*h-sum));
-      for(const t of list){srcSlots.set(t,[yy,yy+t._w]);yy+=t._w;}
-    }
-    for(const list of byTarget.values()){
-      list.sort((a,b)=>segCenter(a.level)-segCenter(b.level)||centerY(a.source)-centerY(b.source)||a.source.localeCompare(b.source));
-      const g=geometry.groups.get(list[0].target),ys=g.points.map(p=>p[1]),h=Math.max(...ys)-Math.min(...ys),cy=g.y,sum=list.reduce((n,t)=>n+t._w,0);
-      let yy=Math.max(cy-.45*h,Math.min(cy-sum/2,cy+.45*h-sum));
-      for(const t of list){tgtSlots.set(t,[yy,yy+t._w]);yy+=t._w;}
-    }
-    for(const s of segs){
-      let yy=s.y;
-      for(const t of triples.filter(t=>t.level===s.level).sort((a,b)=>centerY(a.source)-centerY(b.source)||centerY(a.target)-centerY(b.target))){railIn.set(t,[yy,yy+t._w]);yy+=t._w;}
-      yy=s.y;
-      for(const t of triples.filter(t=>t.level===s.level).sort((a,b)=>centerY(a.target)-centerY(b.target)||centerY(a.source)-centerY(b.source))){railOut.set(t,[yy,yy+t._w]);yy+=t._w;}
-    }
-    const portX=(name,side,yy)=>{const g=geometry.groups.get(name),x=edgeX(g.points,yy,side);return (x===null?g.x:x-side*4).toFixed(2);};
-    for(const t of triples){
-      const s1=srcSlots.get(t),s2=tgtSlots.get(t),r1=railIn.get(t),r2=railOut.get(t);
-      const title=atlas.byGroup.get(t.source).label+' → '+atlas.byGroup.get(t.target).label+' · '+names[t.level]+'\n'+t.count+' 条关联条目（含重复执行及推断）';
-      const active=state.bundle===t.bundle,opacity=state.bundle?(active?.92:.06):.45;
-      const hit=t._w<6?' stroke="transparent" stroke-width="7"':'';
-      svg+='<g class="review-flow" role="button" tabindex="0" data-pick-bundle="'+E(t.bundle)+'" data-triple="'+E(t.bundle+'@'+t.level)+'" data-flow-level="'+t.level+'" data-flow-count="'+t.count+'" data-flow-width="'+t._w.toFixed(3)+'" aria-pressed="'+active+'"><title>'+E(title)+'</title>'
-        +'<path d="'+bandPath(Number(portX(t.source,1,(s1[0]+s1[1])/2)),s1[0],s1[1],railX,r1[0],r1[1])+'" fill="'+colors[t.level]+'" fill-opacity="'+opacity+'"'+hit+'/>'
-        +'<path d="'+bandPath(railX+railW,r2[0],r2[1],Number(portX(t.target,-1,(s2[0]+s2[1])/2)),s2[0],s2[1])+'" fill="'+colors[t.level]+'" fill-opacity="'+opacity+'"'+hit+'/></g>';
-    }
-    return svg;
+  let renderer,createAttempted=false;
+  const hex=(x,y,r,flat=1)=>Array.from({length:6},(_,i)=>{const a=(i*60-30)*Math.PI/180;return [x+r*Math.cos(a),y+r*Math.sin(a)*flat];});
+  const pts=a=>a.map(p=>p.join(',')).join(' ');
+  function hull(ps){
+    ps.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+    const half=xs=>{const h=[];for(const p of xs){while(h.length>1&&cross(h.at(-2),h.at(-1),p)<=0)h.pop();h.push(p);}return h.slice(0,-1);};
+    return half(ps).concat(half([...ps].reverse()));
   }
-  function render(ctx){
-    const {M,state,view,render,selectFile,selectTopic,selectBundle,stopMapPlayback,mapCutoffInfo,eventIndex}=ctx,$=id=>document.getElementById(id),atlas=M.atlas;
-    const snapshot=root.PytestDepth.update(ctx),{stats}=snapshot,info=mapCutoffInfo(),agg=snapshot.aggregate;
-    // Restrict paths to rows supporting the selected file, so the rail never invents a cross-product.
-    const topic=view.topic,content=ReviewMapModel.content(agg,state.file,M,topic);
-    const connections=ReviewMapModel.bundles(M,content),bundle=connections.files.find(b=>b.id===state.bundle);
-    const bundleFiles=new Set(bundle?bundle.pairs.flatMap(p=>[p.source,p.target]):[]);
-    const mode=state.mapMode,geometry=ReviewAreaLayout.layout(M,stats,mode==='structure');
-    M.activeAreaGeometry=geometry;
-    const position=key=>geometry.cells.get(key)??atlas.positions.get(key);
-    const focused=Boolean(state.file||topic||bundle),relevant=bundle?bundleFiles:content.related;
-    const host=$('file-map'),fit=state.mapBox??atlas.box,projection=Math.min(host.clientWidth/fit[2],host.clientHeight/fit[3]);
-    const labelScale=Math.min(1.6,Math.max(1,8.5/(16*projection))); 
-    let svg='<svg class="map-interaction review-map-flat" style="--map-label-scale:'+labelScale+'" viewBox="'+fit.join(' ')+'" role="group" aria-label="验证内容矩阵、测试文件与项目文件的关联地图"><defs><pattern id="review-unknown" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#F4F5F7"/><path d="M0 4L4 0" stroke="#C4CBD4"/></pattern></defs>';
-    const sides=[['test','测试范围'],['product','项目文件']];
-    for(const [side,title] of sides){const groups=atlas.groups.filter(g=>g.side===side);if(!groups.length)continue;
-      const x=Math.min(...groups.map(g=>g.x-g.radius)),n=[...stats.values()].filter(s=>s.file.side===side).length;
-      svg+='<text class="review-map-heading" x="'+x+'" y="33">'+title+'<tspan class="review-map-sub"> / '+n+'</tspan></text>';
+  const mean=points=>[0,1].map(axis=>points.reduce((sum,p)=>sum+p[axis],0)/points.length);
+  function packIslandFiles(files){
+    const nodes=[];
+    const gap=4.5,padding=9;
+    for(const {key,r,seed,index} of files){
+      const angle=index*2.39996323;
+      const sx=seed.x*.52+3*Math.cos(angle),sy=seed.y*.52+3*Math.sin(angle);
+      const clear=(x,y)=>nodes.every(node=>Math.hypot(x-node.x,y-node.y)>=r+node.r+gap);
+      let x=sx,y=sy;
+      if(!clear(x,y)){
+        search: for(let distance=4;;distance+=4){
+          const steps=Math.ceil(2*Math.PI*distance/5);
+          for(let step=0;step<steps;step++){
+            const a=angle+step*2*Math.PI/steps;
+            x=sx+distance*Math.cos(a);y=sy+distance*Math.sin(a);
+            if(clear(x,y))break search;
+          }
+        }
+      }
+      nodes.push({key,x,y,r});
+    }
+    const x0=Math.min(...nodes.map(n=>n.x-n.r))-padding,y0=Math.min(...nodes.map(n=>n.y-n.r))-padding;
+    const width=Math.max(...nodes.map(n=>n.x+n.r))+padding-x0;
+    const height=Math.max(...nodes.map(n=>n.y+n.r))+padding-y0;
+    return {nodes,x0,y0,width,height};
+  }
 
+  function orderShore(test,product,routes){
+    const left=test.slice(),right=product.slice();
+    function ranks(order){return new Map(order.map((island,i)=>[island.group.name,i]));}
+    function cost(){
+      const a=ranks(left),b=ranks(right);
+      const between=routes.filter(r=>a.has(r.from)&&b.has(r.to));
+      let crossings=0;
+      for(const [i,p] of between.entries())for(const q of between.slice(i+1)){
+        if((a.get(p.from)-a.get(q.from))*(b.get(p.to)-b.get(q.to))<0)crossings+=p.weight*q.weight;
+      }
+      return crossings;
     }
-    // Two-stage sankey flows are drawn first so the islands naturally cover their tips.
-    if($('show-refs').checked&&!state.file)svg+=depthRailFlows(M,geometry,connections,state,atlas);
-    // The whole file region now carries area and dominant-layer color; no node glyphs.
-    const visibleCells=[...geometry.cells.values()],visibleKeys=new Set(visibleCells.map(c=>c.key));
-    for(const c of visibleCells){
-      const s=stats.get(c.key),h=s.histogram,dominant=h.some(Boolean)?h.indexOf(Math.max(...h)):null;
-      const selected=state.file===c.key,dim=focused&&!relevant.has(c.key)&&!selected,fill=!s.count?'#F0F2F4':$('show-types').checked?colors[dominant]:palette[0];
-      const bad=s.failures.reduce((a,b)=>a+b,0),title=s.file.path+'\n'+s.count+' 个关联条目（含推断）'+(dominant!=null?' · 主导层级 '+names[dominant]:' · 当前范围无已定位执行条目')+'\n面积 = 最小保留面积 + 次数 × 全局固定比例尺'+(bad?'\n'+bad+' 个失败／错误条目':'');
-      svg+='<path class="review-territory" role="button" tabindex="0" data-file="'+E(c.key)+'" data-territory-file="'+E(c.key)+'" data-territory-group="'+E(c.group)+'" data-area-count="'+s.count+'" data-target-area="'+c.targetArea+'" data-actual-area="'+c.area+'" data-area-error="'+Math.abs(c.area-c.targetArea)/c.targetArea+'" d="'+c.path+'" fill="'+fill+'" fill-opacity="'+(dim?.18:s.count?.82:1)+'" stroke="'+(selected?'#365F7D':'#94AABD')+'" stroke-width="'+(selected?2:.65)+'" vector-effect="non-scaling-stroke"><title>'+E(title)+'</title></path>';
-      if(bad)svg+='<path class="review-error-mark" d="M'+(c.x-3)+','+(c.y-3)+'l6,6m-6,0l6,-6" stroke="'+failureColor+'" stroke-width="1.6" vector-effect="non-scaling-stroke" pointer-events="none"><title>'+bad+' 个失败／错误条目</title></path>';
-      const xs=c.points.map(p=>p[0]),ys=c.points.map(p=>p[1]),cellW=Math.max(...xs)-Math.min(...xs),cellH=Math.max(...ys)-Math.min(...ys),showName=cellW*projection>=44&&cellH*projection>=22,showCount=mode==='count'||Math.min(cellW,cellH)*projection>=11;
-      if(showName)svg+='<text class="review-file-label" x="'+c.x+'" y="'+(c.y-2*labelScale)+'" text-anchor="middle" pointer-events="none">'+E(short(s.file.path.split('/').at(-1),Math.max(8,Math.floor(cellW/(6.2*labelScale)))))+'</text>';
-      if(showCount)svg+='<text class="review-count" x="'+c.x+'" y="'+(showName?c.y+11*labelScale:c.y+3)+'" text-anchor="middle" pointer-events="none">'+s.count+'</text>';
-    }
-    for(const g of geometry.groups.values()){
-      svg+='<path class="review-area-island" d="'+g.path+'" fill="none" stroke="#94AABD" stroke-width=".65" vector-effect="non-scaling-stroke" pointer-events="none"/>';
-      const y=Math.max(...g.points.map(p=>p[1]))+20;
-      svg+='<text class="review-island-label" x="'+g.x+'" y="'+y+'" text-anchor="middle"><title>'+E(g.label)+' · '+g.method+' · 最大面积误差 '+(g.error*100).toFixed(2)+'%</title>'+E(g.side==='test'?g.label:short(g.label.split('/').at(-1),Math.max(10,Math.floor((g.radius*2+16)/(7*labelScale)))))+'</text>';
-    }
-    if($('show-refs').checked&&state.file){
-      // Detail: only a selected file's actual pairs.
-      for(const e of content.fileLinks){const a=position(e.source),b=position(e.target);if(!a||!b||!stats.has(e.source)||!stats.has(e.target))continue;
-        svg+='<path class="review-file-link" data-file-link="'+E(e.source+'→'+e.target)+'" data-source-file="'+E(e.source)+'" data-target-file="'+E(e.target)+'" d="'+curve([a.x,a.y],[b.x,b.y])+'" fill="none" stroke="'+palette[0]+'" stroke-width="1.6" opacity=".7" pointer-events="none"/>';
+    let best=cost();
+    for(let pass=0;pass<5;pass++)for(const order of [left,right]){
+      for(let i=0;i<order.length-1;i++){
+        [order[i],order[i+1]]=[order[i+1],order[i]];
+        const trial=cost();
+        if(trial<best-1e-7)best=trial;
+        else [order[i],order[i+1]]=[order[i+1],order[i]];
       }
     }
-    svg+='</svg>';
-    host.innerHTML=svg;
-    $('map-legend').innerHTML=names.map((name,i)=>'<span class="key"><i class="swatch" style="background:'+colors[i]+'"></i>'+name+'</span>').join('')+'<span class="key"><i class="swatch" style="background:'+failureColor+'"></i>失败／错误</span>';
-    $('map-size-key').hidden=mode==='structure';
-    const sample=[25,100,400],areaScale=Math.min(1,18/Math.sqrt(geometry.minimum+geometry.unit*400));
-    $('map-size-key').innerHTML='<svg viewBox="0 0 180 42" aria-label="面积比例尺">'+sample.map((n,i)=>{const size=Math.sqrt(geometry.minimum+geometry.unit*n)*areaScale;return '<rect x="'+(25+i*62-size/2)+'" y="'+(25-size)+'" width="'+size+'" height="'+size+'" fill="'+palette[0]+'"/><text x="'+(25+i*62)+'" y="39" text-anchor="middle">'+n+'</text>';}).join('')+'</svg>';
-    $('map-size-key').title='地块面积 = 最小保留面积 '+geometry.minimum+' + 条目次数 × '+geometry.unit.toFixed(4)+'；不同岛和轮次使用同一尺度';
-    $('map-caption').textContent=stats.size+' 文件';
-    $('file-index-caption').textContent=stats.size+' 文件';
-    $('file-index').innerHTML=fileTree(M,state,stats,labelScale);
-    $('clear-file').hidden=!state.file&&!state.edge&&!state.bundle;
-    document.querySelectorAll('[data-map-mode]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.mapMode===mode)));
-    const indexHost=$('file-index'),tree=indexHost.querySelector('.review-file-tree');
-    tree.scrollTop=state.treeScroll;
-    tree.onscroll=()=>{state.treeScroll=tree.scrollTop;};
-    indexHost.onclick=e=>{if(state.dragged)return;const toggle=e.target.closest('[data-toggle-class]');if(toggle){const key=toggle.dataset.toggleClass;if(state.openClasses.has(key))state.openClasses.delete(key);else state.openClasses.add(key);state.treeScroll=tree.scrollTop;render();return;}const expand=e.target.closest('[data-expand-tree]');if(expand){state.openClasses.clear();if(expand.dataset.expandTree==='all')for(const g of atlas.groups.filter(g=>g.side==='test'))state.openClasses.add(g.name);render();return;}const fileRow=e.target.closest('[data-tree-file]');if(fileRow){state.treeScroll=tree.scrollTop;selectFile(fileRow.dataset.treeFile);return;}};
-    host.onclick=e=>{if(state.dragged)return;const bundle=e.target.closest('[data-pick-bundle]');if(bundle){selectBundle(bundle.dataset.pickBundle);return;}const file=e.target.closest('[data-file],[data-territory-file]'),topic=e.target.closest('[data-pick-topic]');if(file)selectFile(file.dataset.file??file.dataset.territoryFile);else if(topic)selectTopic(topic.dataset.pickTopic);};
-    host.onpointerover=e=>{const f=e.target.closest?.('[data-triple]');if(!f)return;for(const el of host.querySelectorAll('[data-triple="'+f.dataset.triple+'"]'))el.classList.add('is-hot');};
-    host.onpointerout=e=>{const f=e.target.closest?.('[data-triple]');if(!f)return;for(const el of host.querySelectorAll('[data-triple="'+f.dataset.triple+'"]'))el.classList.remove('is-hot');};
-    const el=host.querySelector('svg'),setBox=box=>{state.mapBox=box;el.setAttribute('viewBox',box.join(' '));};
-    el.addEventListener('wheel',e=>{if(e.target.closest('foreignObject'))return;e.preventDefault();const box=state.mapBox??atlas.box,k=e.deltaY>0?1.13:.885;if(box[2]*k<150||box[2]*k>atlas.box[2]*4)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(el.getScreenCTM().inverse());setBox([p.x+(box[0]-p.x)*k,p.y+(box[1]-p.y)*k,box[2]*k,box[3]*k]);},{passive:false});
-    let drag=null;
-    el.onpointerdown=e=>{if(e.button!==0||e.target.closest('[data-file],[data-territory-file],[data-pick-bundle],foreignObject'))return;stopMapPlayback();drag={x:e.clientX,y:e.clientY,box:[...(state.mapBox??atlas.box)]};state.dragged=false;el.setPointerCapture(e.pointerId);};
-    el.onpointermove=e=>{if(!drag)return;const m=el.getScreenCTM(),dx=(e.clientX-drag.x)/m.a,dy=(e.clientY-drag.y)/m.d;if(Math.abs(dx)+Math.abs(dy)>3)state.dragged=true;setBox([drag.box[0]-dx,drag.box[1]-dy,drag.box[2],drag.box[3]]);};
-    el.onpointerup=()=>{drag=null;setTimeout(()=>{state.dragged=false;},0);};el.onpointercancel=()=>{drag=null;state.dragged=false;};
+    return [left,right];
   }
-  function fileTree(M,state,stats,labelScale){
-    const groups=M.atlas.groups.filter(g=>g.side==='test'),max=Math.max(1,M.reviewScale.matrix);
-    const cells=hist=>'<span class="tree-heat">'+hist.map((n,i)=>'<i data-tree-cell="'+i+'" data-cell-count="'+n+'" style="background:'+(n?'rgba(91,153,197,'+(.18+.82*Math.log1p(n)/Math.log1p(max))+')':'#EEF1F4')+'" title="'+E(names[i]+' · '+n)+'"></i>').join('')+'</span>';
-    let html='<div class="review-tree-wrap" style="--tree-font:'+Math.max(17,15*labelScale)+'px"><div class="tree-toolbar"><span>文件</span><span class="tree-columns">'+['D0','D1','D2','D3','D4','?'].map(x=>'<b>'+x+'</b>').join('')+'</span><button data-expand-tree="all" title="展开全部">＋</button><button data-expand-tree="none" title="收起全部">−</button></div><div class="review-file-tree">';
-    for(const g of groups){const h=[0,0,0,0,0,0];for(const f of g.files){const s=stats.get(f.path.toLowerCase());if(s)s.histogram.forEach((n,i)=>h[i]+=n);}
-      const open=state.openClasses.has(g.name);html+='<div class="tree-class" data-tree-class="'+E(g.name)+'"><button class="tree-class-row" data-toggle-class="'+E(g.name)+'" aria-expanded="'+open+'"><span class="tree-file-name">'+(open?'▾ ':'▸ ')+E(g.label)+'<small>'+g.files.length+'</small></span>'+cells(h)+'</button>';
-      if(open)for(const f of g.files){const key=f.path.toLowerCase(),s=stats.get(key),hist=s?.histogram??[0,0,0,0,0,0],count=s?.count??0;
-        html+='<button class="tree-file-row'+(state.file===key?' is-selected':'')+(count?'':' no-evidence')+'" data-tree-file="'+E(key)+'" aria-pressed="'+(state.file===key)+'" title="'+E(f.path+' · '+count+' 个条目'+(!s?' · 当前时点／会话未显示此文件':!count?' · 当前范围无已定位执行条目':''))+'"><span class="tree-file-name">'+E(f.path.split('/').at(-1))+'</span>'+cells(hist)+'</button>';
-      }html+='</div>';
+
+  function layoutFlatDepth(atlas,stats,routes){
+    const positions=new Map(),regions=new Map();
+    const minRadius=9.5,maxRadius=32;
+    const maxCount=[...stats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
+    const islands=[];
+    for(const group of atlas.groups){
+      const files=[];
+      for(const [index,file] of group.files.entries()){
+        const key=file.path.toLowerCase(),entry=stats.get(key);
+        if(!entry)continue;
+        const areaFraction=(entry.count/maxCount)**.75;
+        const r=Math.sqrt(minRadius**2+(maxRadius**2-minRadius**2)*areaFraction);
+        files.push({key,r,seed:group.cells[index],index});
+      }
+      if(!files.length)continue;
+      const packed=packIslandFiles(files);
+      const label=group.label.length>19?'…'+group.label.split('/').at(-1).slice(-17):group.label;
+      const labelWidth=[...label].reduce((w,c)=>w+(/[^\x00-\x7f]/.test(c)?14:8.5),30);
+      islands.push({group,...packed,label,slotWidth:Math.max(packed.width,labelWidth,72)});
     }
-    return html+'</div></div>';
+    const connected=new Set(routes.flatMap(route=>[route.from,route.to]));
+    const tests=islands.filter(i=>i.group.side==='test'),products=islands.filter(i=>i.group.side!=='test');
+    const [leftShore,rightShore]=orderShore(tests.filter(i=>connected.has(i.group.name)),products.filter(i=>connected.has(i.group.name)),routes);
+    const testWidth=Math.max(170,...tests.map(i=>i.slotWidth)),productWidth=Math.max(170,...products.map(i=>i.slotWidth));
+    const coast=[testWidth,testWidth+220];
+    const right=coast[1]+productWidth,gap=21;
+    const shoreHeight=shore=>shore.reduce((h,i)=>h+i.height+gap,0);
+    const height=Math.max(shoreHeight(leftShore),shoreHeight(rightShore));
+    function place(island,x,y){
+      for(const node of island.nodes)positions.set(node.key,{x:x+node.x-island.x0,y:y+node.y-island.y0,r:node.r});
+      regions.set(island.group.name,{x:x+island.width/2,y:y+island.height+12,label:island.label});
+    }
+    function placeShore(shore,side){
+      let y=(height-shoreHeight(shore))/2;
+      for(const island of shore){
+        // Leave room for the centered caption as well as for the island itself.
+        const margin=(island.slotWidth-island.width)/2;
+        place(island,side==='test'?coast[0]-island.width-margin:coast[1]+margin,y);
+        y+=island.height+gap;
+      }
+    }
+    placeShore(leftShore,'test');placeShore(rightShore,'product');
+    const hasTerminal=connected.has('unmapped'),terminalY=height+9;
+    function placeShelf(shelf,left,width){
+      let x=left,y=0,rowHeight=0;
+      for(const island of shelf){
+        if(x>left&&x+island.slotWidth>left+width){x=left;y+=rowHeight;rowHeight=0;}
+        place(island,x+(island.slotWidth-island.width)/2,y);
+        x+=island.slotWidth+12;rowHeight=Math.max(rowHeight,island.height+gap);
+      }
+      return y+rowHeight;
+    }
+    const testShelf=tests.filter(i=>!connected.has(i.group.name)),productShelf=products.filter(i=>!connected.has(i.group.name));
+    function shelfWidth(items){
+      return items.length?Math.max(...items.map(i=>i.slotWidth),Math.sqrt(items.reduce((area,i)=>area+(i.slotWidth+12)*(i.height+gap),0))*1.22):0;
+    }
+    const extraLeft=shelfWidth(testShelf),extraRight=shelfWidth(productShelf);
+    const leftEdge=leftShore.length&&extraLeft?-extraLeft-18:0;
+    const rightShelf=rightShore.length?right+18:coast[1];
+    const rightEdge=Math.max(right,rightShelf+extraRight);
+    const testBottom=placeShelf(testShelf,leftEdge,extraLeft),productBottom=placeShelf(productShelf,rightShelf,extraRight);
+    const bottom=Math.max(height+(hasTerminal?24:0),testBottom,productBottom,140);
+    return {positions,regions,coast,terminalY,
+      lanes:{test:{left:leftEdge,right:Math.max(coast[0],leftEdge+extraLeft)},product:{left:coast[1],right:rightEdge}},
+      box:[leftEdge-16,-48,rightEdge-leftEdge+32,bottom+56]};
   }
-  root.TestMapView={render,colors,names,palette};
+
+  function shore(polygon,center,toward){
+    const [dx,dy]=toward.map((value,i)=>value-center[i]);
+    for(let i=0;i<polygon.length;i++){
+      const a=polygon[i],b=polygon[(i+1)%polygon.length];
+      const ex=b[0]-a[0],ey=b[1]-a[1];
+      const determinant=dx*ey-dy*ex;
+      if(Math.abs(determinant)<1e-7)continue;
+      const x=a[0]-center[0],y=a[1]-center[1];
+      const t=(x*ey-y*ex)/determinant,u=(x*dy-y*dx)/determinant;
+      if(t>=0&&u>=0&&u<=1)return [center[0]+t*dx,center[1]+t*dy];
+    }
+    return center;
+  }
+  function arrowPath(a,b){
+    const lift=Math.max(14,Math.min(35,Math.abs(b[0]-a[0])*.16));
+    const crest=Math.min(a[1],b[1])-lift;
+    return 'M'+a+' C'+[a[0],crest,b[0],crest,...b].join(',');
+  }
+  function render(ctx){
+    const {M,state,selectFile,selectDepth,render,stopMapPlayback,mapCutoffInfo,eventIndex,depthCeiling}=ctx;
+    const $=id=>document.getElementById(id),atlas=M.atlas,info=mapCutoffInfo();
+    const mode=state.mapMode??'structure',raised=mode==='depth',flatDepth=mode==='depth-flat';
+    const show=!flatDepth&&$('show-refs').checked;
+    const instances=root.PytestDepth?.update(ctx,(raised||flatDepth)&&M.data===root.STS2_DATA);
+    const {stats,activeRefs}=instances??TestEvidence.metrics(M,info,eventIndex,state.session);
+    const flowScope=flatDepth&&instances&&root.MapDepthFlow?.prepare(instances.aggregate.rows,stats);
+    const layout=flatDepth?layoutFlatDepth(atlas,stats,flowScope?.routes??[]):null;
+    const project=(x,y,z=0)=>raised?Map3D.project([x,y,z]):[x,y];
+    const position=f=>(layout?.positions??atlas.positions).get(f.toLowerCase());
+    const at=f=>{const p=position(f);return project(p.x,p.y);};
+    const heights=new Map([...stats].map(([key,s])=>[key,!raised?0:instances?productHeight(s.sum,instances.ceiling):s.file.side==='test'?
+      (s.depth.level==null?baseline:testHeight(s.depth.level)):productHeight(s.sum,depthCeiling)]));
+    const topOf=f=>{const key=f.toLowerCase(),p=atlas.positions.get(key);return project(p.x,p.y,heights.get(key));};
+    const b=atlas.box,headroom=(Map3D.maxHeight+baseline)*Map3D.vertical;
+    const defaultBox=layout?.box??(raised?[b[0],b[1]*Map3D.slope-headroom-20,b[2],b[3]*Map3D.slope+headroom+40]:[b[0],b[1]-28,b[2],b[3]+28]);
+    if(layout){
+      const key=defaultBox.join(' ');
+      if(state.flatBounds!==key){state.mapBox=null;state.flatBounds=key;}
+    }
+    const fit=state.mapBox??defaultBox;
+    const host=$('file-map');
+    if(raised&&!createAttempted&&typeof document.createElement==='function'){
+      createAttempted=true;
+      try{renderer=Map3D.create(host);}catch(error){console.warn('TraceAtlas: WebGL initialization failed',error);}
+      if(renderer)host.addEventListener('map3dcontextlost',()=>{renderer=null;render();});
+    }
+    const usingWebGL=raised&&Boolean(renderer),meshFaces=[],titles=new Map();
+    const svgBox=' viewBox="'+fit.join(' ')+'" preserveAspectRatio="xMidYMid meet"';
+    const islandFootprints=new Map();
+    let ground='',groundLinks='',groundCounts='',groundHits='',islandLabels='',arrows='';
+    const testStats=[...stats.values()].filter(s=>s.file.side==='test'),productStats=[...stats.values()].filter(s=>s.file.side!=='test');
+    const selected=state.file,focused=selected?activeRefs.filter(e=>e.source.toLowerCase()===selected||e.target.toLowerCase()===selected):[];
+    const relevant=new Set(focused.flatMap(e=>[e.source.toLowerCase(),e.target.toLowerCase()]));
+    const groups=new Map();
+    for(const edge of show?activeRefs:[]){
+      const source=M.files.get(edge.source.toLowerCase()).atlasGroup,target=M.files.get(edge.target.toLowerCase()).atlasGroup;
+      if(source===target)continue;
+      const key=source+'→'+target;
+      if(!groups.has(key))groups.set(key,{source,target,edges:[]});groups.get(key).edges.push(edge);
+    }
+    let svg='<svg class="map-interaction'+(raised?' map-raised':'')+'"'+svgBox+' role="group" aria-label="文件群岛引用地图"><defs><marker id="map-arrow" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#6876ad"/></marker><pattern id="depth-unknown" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#f2f4f8"/><path d="M0 4L4 0" stroke="#c3cad8" stroke-width="1"/></pattern></defs>';
+    for(const side of ['test','product']){
+      const gs=atlas.groups.filter(g=>g.side===side&&(!layout||layout.regions.has(g.name)));if(!gs.length)continue;
+      const left=Math.min(...gs.map(g=>g.x-g.radius)),right=Math.max(...gs.map(g=>g.x+g.radius)),y=Math.min(...gs.map(g=>g.y-g.radius))-35;
+      const lane=layout?.lanes[side];
+      const p=lane?[(lane.left+lane.right)/2,-28]:project((left+right)/2,y);
+      svg+='<text class="map-region-label '+side+'" x="'+p[0]+'" y="'+p[1]+'" text-anchor="middle">'+(side==='test'?'测试文件 · '+testStats.length:'项目文件 · '+productStats.length)+'</text>';
+    }
+    // Anchor island references to the currently visible ground footprints.
+    for(const g of atlas.groups){
+      const visible=g.files.filter(f=>stats.has(f.path.toLowerCase()));if(!visible.length)continue;
+      const coastline=hull(visible.flatMap(f=>{const p=position(f.path);return hex(p.x,p.y,layout?p.r+8:21).map(a=>project(...a));}));
+      islandFootprints.set(g.name,{coastline,center:mean(coastline)});
+      const islandAction=flatDepth?' data-depth-island="'+E(g.name)+'" class="depth-island" role="button" tabindex="0" aria-label="'+E(g.label)+' 执行深度"':'';
+      const pickedIsland=flatDepth&&state.depthSelection?.kind==='island'&&state.depthSelection.key===g.name;
+      ground+='<polygon'+islandAction+' points="'+pts(coastline)+'" fill="'+(g.side==='test'?'#eff0fc':'#f0f3f7')+'" stroke="'+(pickedIsland?'#779ba6':g.side==='test'?'#d3d7ee':'#dce2ea')+'" stroke-linejoin="round" stroke-width="'+(pickedIsland?'2':'1.1')+'"/>';
+      const region=layout?.regions.get(g.name);
+      const p=region?[region.x,region.y]:[g.x,Math.max(...coastline.map(point=>point[1]))+17];
+      const label=region?.label??(g.label.length>20?'…/'+g.label.split('/').at(-1).slice(-17):g.label);
+      islandLabels+='<text class="island-label"'+(flatDepth?' data-depth-island="'+E(g.name)+'"':'')+' text-anchor="middle" x="'+p[0]+'" y="'+p[1]+'"><title>'+E(g.label)+'</title>'+E(label)+'<tspan class="island-count"> '+visible.length+'</tspan></text>';
+    }
+    const islandLinks=[...groups.values()];
+    if(show&&!instances)islandLinks.forEach((link,i)=>{
+      const source=islandFootprints.get(link.source),target=islandFootprints.get(link.target);
+      const start=shore(source.coastline,source.center,target.center);
+      const end=shore(target.coastline,target.center,source.center);
+      const dx=end[0]-start[0],dy=end[1]-start[1],length=Math.hypot(dx,dy)||1;
+      const crowded=islandLinks.some(other=>{
+        if(other===link||other.source!==link.source)return false;
+        const [ox,oy]=islandFootprints.get(other.target).center.map((value,axis)=>value-source.center[axis]);
+        const [sx,sy]=target.center.map((value,axis)=>value-source.center[axis]);
+        return Math.hypot(ox,oy)<Math.hypot(sx,sy)&&
+          (ox*sx+oy*sy)/(Math.hypot(ox,oy)*Math.hypot(sx,sy))>.99;
+      });
+      const bend=crowded?-66:groups.has(link.target+'→'+link.source)?16:0;
+      const control=[(start[0]+end[0])/2-dy/length*bend,(start[1]+end[1])/2+dx/length*bend];
+      const [x,y]=start.map((value,axis)=>(value+2*control[axis]+end[axis])/4);
+      const d='M'+start+' Q'+control+' '+end;
+      const count=link.edges.length, width=Math.min(5,1.2+Math.log2(count+1)*.48);
+      const title=E(atlas.byGroup.get(link.source).label+' → '+atlas.byGroup.get(link.target).label+' · '+count+' 个引用对');
+      const labelWidth=14+String(count).length*7;
+      groundLinks+='<path d="'+d+'" fill="none" stroke="#8999bd" stroke-width="'+width+'"'+(selected?' opacity=".48"':'')+'/>';
+      groundCounts+='<g class="map-ground-link"'+(selected?' opacity=".6"':'')+'>'+
+        '<rect x="'+(x-labelWidth/2)+'" y="'+(y-9)+'" width="'+labelWidth+'" height="18" rx="8" fill="#fcfcfe" stroke="#d6deee"/>'+
+        '<text x="'+x+'" y="'+(y+4)+'" class="map-island-count" text-anchor="middle">'+count+'</text></g>';
+      groundHits+='<g class="click map-island-link" tabindex="0" role="button" data-island-link="'+i+'" aria-label="'+title+'"><title>'+title+'</title>'+
+        '<path d="'+d+'" fill="none" stroke="transparent" stroke-width="12"/>'+
+        '<rect x="'+(x-labelWidth/2)+'" y="'+(y-9)+'" width="'+labelWidth+'" height="18" fill="transparent"/></g>';
+    });
+    const flow=flowScope?root.MapDepthFlow.render({
+      scope:flowScope,stats,state,layout,footprints:islandFootprints,atlas,colors,escape:E,show:$('show-refs').checked
+    }):null;
+    if(!usingWebGL)svg+=(flow?.ribbons??'')+ground+groundLinks+groundCounts;
+    svg+=groundHits;
+    if(show)for(const edge of instances&&!selected?activeRefs:focused){
+      const d=arrowPath(topOf(edge.source),topOf(edge.target));
+      const title=E(edge.source+' → '+edge.target+(instances?' · '+edge.count+' 条实例关联':'')+'\n'+edge.evidence[0].excerpt);
+      arrows+='<g class="click map-file-link" tabindex="0" role="button" data-file-edge="'+E(edge.id)+'"><title>'+title+'</title>'+
+        '<path class="map-link-stroke" d="'+d+'" fill="none" stroke="#5366ad" stroke-width="1.65" opacity="'+(instances&&!selected?.08:.86)+'" marker-end="url(#map-arrow)"/>'+
+        '<path d="'+d+'" fill="none" stroke="transparent" stroke-width="8"/></g>';
+    }
+    const cells=[...stats].sort((a,b)=>at(a[0])[1]-at(b[0])[1]);
+    for(const [key,s] of cells){
+      const f=s.file,p=at(key),isTest=f.side==='test',level=s.depth.level;
+      const height=heights.get(key);
+      const world=position(key),top=project(world.x,world.y,height);
+      const r=layout?world.r:10.3;
+      const flat=raised?Map3D.slope:1;
+      const fill=isTest?(mode==='count'?(colors[level]??'url(#depth-unknown)'):($('show-types').checked&&level!=null?colors[level]:'#8995d0')):'#c8d5df';
+      const edited=[...f.events].some(([id,roles])=>roles.has('edit')&&(eventIndex.get(id)??Infinity)<=info.index&&(state.session==='all'||M.byId.get(id)?.session===state.session));
+      const run=M.runById.get(state.run),roles=run?.files.filter(x=>x.path.toLowerCase()===key).map(x=>x.role)??[];
+      const stroke=selected===key?'#253563':flatDepth?'none':roles.includes('diagnostic')?'#c78d3e':roles.includes('target')?'#4d54b6':edited?'#8a83b7':'#fff';
+      const opacity=!flatDepth&&selected&&selected!==key&&!relevant.has(key)?.36:1;
+      const distribution=s.histogram.map((n,i)=>n?names[i]+' × '+n:'').filter(Boolean).join(' · ');
+      const title=f.path+'\n'+(instances?s.count+' 个 pytest 实例'+(flatDepth?'':' · 深度和 '+s.sum)+(distribution?'\n'+distribution:''):isTest?
+        '测试文件；'+s.count+' 个直接关联项目文件\n'+(TestEvidence.labels[level]??'深度未知')+'\n'+s.depth.reason:
+        '项目文件；'+s.count+' 个不同关联测试文件\n深度和 '+s.sum+' / '+depthCeiling+(distribution?'\n'+distribution:'\n无可见关联测试'));
+      titles.set(key,title);
+      svg+='<g class="click map-file'+(usingWebGL?' map-file-mesh':'')+'" role="button" tabindex="0" data-file="'+E(key)+'" data-depth="'+(level??'unknown')+'" data-depth-sum="'+s.sum+'" data-test-count="'+s.sources.size+'" opacity="'+(usingWebGL?1:opacity)+'"><title>'+E(title)+'</title>';
+      let topFill=flatDepth?blendedDepth(s.histogram,s.count):fill;
+      if(raised){
+        let fraction=0;
+        const segments=instances?[{color:s.histogram[0]?colors[0]:colors[5],top:baseline},...s.histogram.slice(1,5).flatMap((count,j)=>{
+          if(!count)return [];
+          fraction+=count*(j+1);
+          return [{color:colors[j+1],top:productHeight(fraction,instances.ceiling)}];
+        })]:isTest?[{color:colors[level]??colors[5],top:height}]:
+          s.count?s.histogram.flatMap((n,i)=>{
+            if(!n)return [];
+            fraction+=n/s.count;
+            return [{color:colors[i],top:height*fraction}];
+          }):[{color:'#c8d5df',top:height}];
+        segments.at(-1).top=height;
+        const faces=Map3D.columnFaces({key,x:world.x,y:world.y,segments,stroke,selected:selected===key,opacity:usingWebGL?opacity:1});
+        meshFaces.push(...faces);
+        topFill=usingWebGL?'transparent':segments.at(-1).color;
+        for(const face of faces.filter(face=>face.front&&face.points.length===4)){
+          svg+='<polygon points="'+pts(face.points.map(Map3D.project))+'" fill="'+(usingWebGL?'transparent':rgbHex(face.color))+'"/>';
+        }
+      }
+      svg+='<polygon class="file-cell" points="'+pts(hex(...top,r,flat))+'" fill="'+topFill+'" stroke="'+(usingWebGL?'transparent':stroke)+'" stroke-width="'+(selected===key?(flatDepth?1.2:2.3):roles.length?1.7:.9)+'"/>';
+      const pin=M.runById.get(state.pin);
+      if(!flatDepth&&pin&&(eventIndex.get(pin.event.id)??Infinity)<=info.index&&pin.files.some(x=>x.path.toLowerCase()===key))svg+='<circle cx="'+top[0]+'" cy="'+(top[1]-(usingWebGL?12:0))+'" r="2.1" fill="#fff" stroke="#327da5"/>';
+      if(mode==='count'&&s.count)svg+='<text x="'+top[0]+'" y="'+(top[1]+3)+'" text-anchor="middle" class="cell-count">'+s.count+'</text>';
+      if(selected===key&&!raised&&!flatDepth)svg+='<circle cx="'+top[0]+'" cy="'+(top[1]-17)+'" r="2.7" fill="#4758a2"/>';
+      svg+='</g>';
+    }
+    svg+=arrows+islandLabels+(flow?.terminal??'')+'</svg>';
+    const underlay=usingWebGL?'<svg class="map-ground"'+svgBox+' aria-hidden="true">'+ground+groundLinks+groundCounts+'</svg>':'';
+    host.innerHTML=underlay+svg+(raised?'<div class="map-hover-label" hidden></div>':'');
+    const scene=raised?Map3D.scene(meshFaces):null;
+    if(usingWebGL){host.append(renderer.canvas);renderer.set(scene,fit);}
+    $('map-caption').textContent=testStats.length+' 测试文件 · '+productStats.length+' 项目文件 · '+activeRefs.length+' 条引用';
+    $('map-metric-caption').textContent=instances?'柱高：实例深度和 / '+instances.ceiling+' · 同层级合并着色':raised?
+      (usingWebGL?'':'SVG 预览 · ')+'测试柱高：层级 · 项目柱高：深度和 / '+depthCeiling+' · 分段：测试文件占比':
+      mode==='count'?'数字：不同文件数':'左：测试 · 右：项目';
+    $('map-legend').innerHTML=names.map((n,i)=>'<span class="key"><i class="swatch" style="background:'+colors[i]+'"></i>'+n+'</span>').join('');
+    document.querySelectorAll('[data-map-mode]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.mapMode===mode)));
+    $('clear-file').hidden=!state.file&&!state.edge;
+    const selectedStats=stats.get(selected),hist=selectedStats?.file.side==='product'?selectedStats.histogram:selectedStats?[0,1,2,3,4,5].map(i=>i===(selectedStats.depth.level??5)?1:0):testStats.reduce((a,s)=>{a[s.depth.level??5]++;return a;},[0,0,0,0,0,0]);
+    const total=hist.reduce((a,b)=>a+b,0);
+    $('map-profile').innerHTML='<div class="profile-label">'+E(selectedStats?selectedStats.file.path.split('/').at(-1):'测试源码层级构成')+'<strong>'+total+(selectedStats?.file.side==='product'?' 个关联测试文件':' 个测试文件')+'</strong></div><div class="depth-strip">'+hist.map((n,i)=>n?'<span style="flex:'+n+';background:'+colors[i]+'" title="'+names[i]+' · '+n+' 个文件">'+(n/total>.12?n:'')+'</span>':'').join('')+'</div>';
+    const edgeClick=ids=>{stopMapPlayback();state.edge=ids;state.selected=null;state.file=null;render();};
+    if(instances){
+      const h=selectedStats?.histogram??testStats.reduce((bins,s)=>bins.map((n,i)=>n+s.histogram[i]),[0,0,0,0,0,0]);
+      $('map-profile').innerHTML='<div class="profile-label">'+E(selectedStats?.file.path??'pytest 实例深度分布')+'<strong>'+h.reduce((a,b)=>a+b,0)+' 个实例</strong></div><div class="depth-strip">'+h.map((n,i)=>n?'<span style="flex:'+n+';background:'+colors[i]+'" title="'+names[i]+' × '+n+'">'+n+'</span>':'').join('')+'</div>';
+      $('map-caption').textContent=testStats.length+' 测试文件 · '+productStats.length+' 项目文件 · '+activeRefs.reduce((n,e)=>n+e.count,0)+' 条实例关联';
+    }
+    $('file-map').querySelectorAll('[data-file]').forEach(el=>el.onclick=e=>{if(state.dragged)return;e.stopPropagation();selectFile(el.dataset.file);});
+    host.querySelectorAll('[data-island-link]').forEach(el=>el.onclick=()=>edgeClick(islandLinks[Number(el.dataset.islandLink)].edges.map(e=>e.id)));
+    $('file-map').querySelectorAll('[data-file-edge]').forEach(el=>el.onclick=e=>{e.stopPropagation();if(instances)selectFile(activeRefs.find(edge=>edge.id===el.dataset.fileEdge).source.toLowerCase());else edgeClick([el.dataset.fileEdge]);});
+    const svgEl=host.querySelector('.map-interaction'),groundEl=usingWebGL?host.querySelector('.map-ground'):null;
+    if(flow){
+      svgEl.querySelectorAll('[data-depth-island]').forEach(el=>el.onclick=()=>selectDepth('island',el.dataset.depthIsland));
+      svgEl.querySelectorAll('[data-depth-route]').forEach(el=>el.onclick=()=>selectDepth('route',el.dataset.depthRoute));
+    }
+    const view=box=>{
+      state.mapBox=box;
+      svgEl.setAttribute('viewBox',box.join(' '));
+      groundEl?.setAttribute('viewBox',box.join(' '));
+      if(usingWebGL)renderer.view(box);
+    };
+    const pick=e=>{
+      const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svgEl.getScreenCTM().inverse());
+      return Map3D.pick(scene,p.x,p.y);
+    };
+    let hovered=null;
+    const tooltip=raised?host.querySelector('.map-hover-label'):null;
+    function hover(key,event){
+      if(key!==hovered){
+        if(usingWebGL)renderer.hover(hovered,key);
+        hovered=key;
+        svgEl.classList.toggle('over-column',Boolean(key));
+        tooltip.hidden=!key;
+        tooltip.textContent=titles.get(key)??'';
+      }
+      if(key&&event){
+        const rect=host.getBoundingClientRect();
+        tooltip.style.left=Math.max(4,Math.min(event.clientX-rect.left+13,rect.width-tooltip.offsetWidth-5))+'px';
+        tooltip.style.top=Math.max(4,Math.min(event.clientY-rect.top+15,rect.height-tooltip.offsetHeight-5))+'px';
+      }
+    }
+    if(scene)svgEl.addEventListener('click',e=>{
+      if(!e.detail||state.dragged)return;
+      const key=pick(e);
+      if(key){e.stopPropagation();selectFile(key);}
+    },true);
+    if(scene)svgEl.addEventListener('pointerleave',()=>hover(null));
+    svgEl.addEventListener('wheel',e=>{e.preventDefault();const box=state.mapBox??defaultBox,k=e.deltaY>0?1.13:.885;if(box[2]*k<120||box[2]*k>defaultBox[2]*4)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svgEl.getScreenCTM().inverse());view([p.x+(box[0]-p.x)*k,p.y+(box[1]-p.y)*k,box[2]*k,box[3]*k]);if(scene)hover(pick(e),e);},{passive:false});
+    let drag;
+    svgEl.addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('[data-file],[data-island-link],[data-file-edge],[data-depth-island],[data-depth-route]')||(scene&&pick(e)))return;drag={x:e.clientX,y:e.clientY,box:[...(state.mapBox??defaultBox)]};state.dragged=false;svgEl.setPointerCapture(e.pointerId);});
+    svgEl.addEventListener('pointermove',e=>{
+      if(!drag){if(scene)hover(pick(e),e);return;}
+      if(scene)hover(null);
+      const m=svgEl.getScreenCTM(),dx=(e.clientX-drag.x)/m.a,dy=(e.clientY-drag.y)/m.d;
+      if(Math.abs(dx)+Math.abs(dy)>3)state.dragged=true;
+      view([drag.box[0]-dx,drag.box[1]-dy,drag.box[2],drag.box[3]]);
+    });
+    svgEl.addEventListener('pointercancel',()=>{drag=null;state.dragged=false;if(scene)hover(null);});
+    svgEl.addEventListener('pointerup',()=>{drag=null;setTimeout(()=>{state.dragged=false;},0);});
+    return flow?.composition;
+  }
+  root.TestMapView={render,colors,names};
 })(globalThis);

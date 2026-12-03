@@ -1,29 +1,38 @@
 # TraceAtlas
 
-纯静态离线原型，可用 Chrome 或 Edge 直接打开，不需要启动服务。
+用于追踪 AI 编程中的测试声明、执行记录、文件范围与版本证据。保留仓库原有界面与地图设计，并接入本地采集器和 AI 证据分析。
 
-## 两个入口
+## 启动
 
-- `review.html`：最新版本，包含测试主题 squircle 分岛、右侧可展开类别／文件索引、地块面积与颜色编码，以及测试岛→深度分隔栏→项目岛的三段式桑基流带。右上「原版」进入修改前版本。
-- `index.html`：本次地图修改前的 review 版本，保留原地图、深度 3D、上一轮／下一轮、逐轮／累积播放和性能优化。右上「新版」返回最新版本。
+在 `TraceAtlas` 目录双击 **启动系统.cmd**，或运行 `python server.py`，打开 **http://127.0.0.1:8900/**。Python ≥3.10；网页服务无额外依赖。
 
-两个页面均支持 STS2 Agent 与 sszx_vs_zz。切换版本时保留所选数据集；轮次、刷选、文件选择等页面临时状态分别独立。更早的「检查演变／运行对照」页面已由修改前 review 替换。
+- `index.html`：基准页面。
+- `review.html`：修改工作区。
+- [完整使用说明](系统使用说明.md) · [网页使用说明](使用说明.html)。
 
-## 使用与数据边界
+截图所示独立 `island-flow.html` 二维流图页面及其入口已移除；原有地图模式保留。未引入海军蓝页面的布局和配色。
 
-左上选择对话轮次或单次测试循环，主图和右侧文件索引／详情联动。底部时间轴可选择声明、运行或刷选时段，并支持逐轮、累积两种播放模式。
+## 功能
 
-STS2 数据包含 2,234 条记录、888 次相关运行、235 条声明及 41,168 个测试执行身份条目；sszx_vs_zz 包含 858 条记录和 41 项规则识别的检查。执行实例会重复计数，不等于去重用例数。源码推断和邻近版本候选不证明测试实际通过；引用不是动态覆盖。保存的日志不保证完整历史版本或需求覆盖。
+- 完整 STS2 / sszx_vs_zz 历史数据，轮次、地图、时间轴、详情联动。
+- 采集器工作区：hook 配置、文件监听、pytest 逐实例、版本和原始证据。
+- 离线 JSON 导入与本机增量更新。
+- OpenAI 兼容 AI 分析：选区摘要预览、连续提问、Markdown 排版、编号证据跳转。
 
-新版地图分类规则、视觉编码与布局算法见 `REVIEW_MAP_DESIGN.md`。页面右上「?」提供对应版本操作说明。
+AI 默认按站点指南配置为 `https://api.opentech.top`、`gpt-5.6-sol`、Responses。密钥由用户填入，仅保存在本机服务内存，不随仓库发布。
 
-## 文件与验证
+## GitHub Pages 与本机服务
 
-| 入口 | 主要文件 | 浏览器验证 |
-|---|---|---|
-| 最新版 `review.html` | `review-app.js`、`review-data.js`、`review.css`、`review-map-model.js`、`review-area-layout.js`、`review-map-view.js` | `node verify-review-browser.mjs` |
-| 修改前版 `index.html` | `review-previous-app.js`、`review-previous-data.js`、`review-previous.css`、`atlas.js`、`map-view.js`、`map-3d.js` | `node verify-review-previous-browser.mjs` |
+GitHub Pages 支持静态展示和离线导入，不能运行 Python、安装 hook 或保管密钥。采集和 AI 功能请下载后本地启动；页面会明确提示。
 
-通用数据检查：`node verify-review.mjs`。新版分类与布局检查：`node verify-review-map.mjs`。浏览器验证需要本机安装 Chrome，会使用独立临时浏览器配置，不会重新运行原项目测试。
+Hook 不等于测试覆盖采集。逐实例和动态覆盖需通过 pytest 适配器运行；其他框架需另外适配。`runtime/`、`.traceatlas/`、虚拟环境和个人凭证不得提交。
 
-数据文件、模型和部分基础样式由两版共享；修改前版单独保存其控制逻辑、统计代码和界面样式，避免新版改动影响对照。
+## 数据边界
+
+STS2：2,234 条记录、888 次相关运行；sszx_vs_zz：858 条记录、41 项识别检查。实例重复计数不等于不同用例数。源码引用不等于执行覆盖，覆盖不等于断言有效，测试通过不等于需求满足；未知信息保留未知。
+
+新采集器首次使用的 2 次运行、11 个实例来自随包控制实验，非本次运行的真实工程。
+
+## 验证
+
+`python -m unittest discover -s tests -p test_integration.py -v` 检查本机采集、配置合并和模拟 AI 协议；浏览器测试脚本在 tests 中。具体验证范围见 [验证记录](验证记录.md)。原有地图算法说明见 `REVIEW_MAP_DESIGN.md`。

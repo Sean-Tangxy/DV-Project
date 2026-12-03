@@ -118,6 +118,7 @@
       };
       const boundary=pack(test,20);pack(product,boundary+100);
     }
+    if(!groups.length)return {groups:[],byGroup:new Map(),groupEdges:[],positions:new Map(),box:[0,0,700,400]};
     const minX=Math.min(...groups.map(g=>g.x-g.radius))-35,maxX=Math.max(...groups.map(g=>g.x+g.radius))+35;
     const minY=Math.min(...groups.map(g=>g.y-g.radius))-35,maxY=Math.max(...groups.map(g=>g.y+g.radius))+35;
     const positions=new Map();

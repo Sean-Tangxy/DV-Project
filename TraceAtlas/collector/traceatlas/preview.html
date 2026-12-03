@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TraceAtlas · 采集证据</title>
+<style>
+:root{font-family:"Atkinson Hyperlegible Next",-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#182f35;background:#f3f5f2;font-size:14px}*{box-sizing:border-box}body{margin:0}header,main{max-width:1540px;margin:auto;padding:18px clamp(16px,3vw,42px)}header{display:flex;align-items:center;flex-wrap:wrap;gap:16px;border-bottom:1px solid #cad5cf}header h1{margin:0;font-size:26px;letter-spacing:-.04em}header small{color:#536964}h2,h3{font-size:16px;margin:0 0 12px}h3{font-size:14px;margin-top:16px}.spacer{flex:1}.hint,small{font-size:12px;color:#526762}.hint{line-height:1.55}button,select,input,textarea{font:inherit;color:inherit}button,.import,select,input{background:#fff;border:1px solid #c0cdc6;border-radius:5px;padding:6px 9px}button,.import,select{cursor:pointer}button:hover,.import:hover,button[aria-pressed=true]{border-color:#207b65;background:#e8f1ed}button:disabled{cursor:default;opacity:.55}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #458c7a;outline-offset:2px}.import input{position:absolute;width:1px;height:1px;opacity:0}.import:focus-within{outline:3px solid #458c7a}main{display:grid;gap:16px;padding-top:16px}.panel{padding:16px 18px;border:1px solid #ccd6d0;background:#fff;border-radius:8px;min-width:0}.filters{display:flex;flex-wrap:wrap;gap:9px;align-items:flex-end}.filters label{display:grid;gap:4px;min-width:105px;font-size:12px;color:#425a51}.filters select{max-width:205px}.filters input{max-width:185px}.filters button{font-size:13px}.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-block:1px solid #cbd7d0}.metric{padding:12px 15px 13px}.metric+.metric{border-left:1px solid #cbd7d0}.metric strong{display:block;font-size:clamp(20px,2.3vw,32px);line-height:1.15;letter-spacing:-.06em;margin-top:3px}.primary{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(320px,1fr);gap:16px;align-items:start}.islands{display:grid;grid-template-columns:1fr 1fr;gap:14px}.list{display:flex;flex-wrap:wrap;gap:6px}.hexfile{display:inline-grid;justify-items:center;align-content:start;gap:2px;max-width:114px!important}.hexfile i{display:block;clip-path:polygon(25% 7%,75% 7%,100% 50%,75% 93%,25% 93%,0 50%)}.hexfile span{font-size:11px;text-align:center;word-break:break-all}.list button{max-width:100%;overflow-wrap:anywhere;text-align:left}.island{padding:9px 10px;width:100%}.island strong,.island small{display:block}.strip{display:flex;height:6px;min-width:50px;overflow:hidden;border-radius:3px;background:#e8ede8;margin:6px 0}.strip i{height:100%}.rail{display:grid;grid-template-columns:60px minmax(0,1fr);gap:8px;align-items:start;padding:8px 0;border-top:1px solid #edf1ed}.rail>span{margin-top:7px;font-size:12px;color:#47665c}.rail>.list,.scroll{max-height:205px;overflow:auto;align-content:start}.subtle{font-size:12px}.legend{font-size:12px;color:#54665e;margin:10px 0;display:flex;gap:10px;flex-wrap:wrap}.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:3px}.fileRow{width:100%;display:flex;gap:8px;align-items:center;justify-content:space-between}.fileRow .strip{width:64px}.codechart{display:flex;overflow-x:auto;gap:4px;max-width:100%;align-items:stretch;padding:4px 0}.column{border:1px solid transparent;background:#f5f7f4;min-width:54px;max-width:96px;flex:1;padding:3px;border-radius:4px}.column span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.upper,.lower{display:flex!important;align-items:end;height:45px;justify-content:center}.lower{height:35px;align-items:start;border-top:1px solid #a4b9ac}.upper i,.lower i{background:#44816b;min-width:10px;width:30%}.lower i{background:#aa7758}.selected{color:#116448}.status{min-height:18px}.error{color:#a82f25}.raw{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f2;padding:11px;border-radius:5px;max-height:330px;overflow:auto;font-size:12px;line-height:1.4}.row{display:flex;align-items:center;justify-content:space-between;gap:8px}.row h2{margin:0}.bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.path{font-weight:650;overflow-wrap:anywhere;margin-bottom:6px}.bottom{display:grid;grid-template-columns:1fr 1fr;gap:16px}details{padding:6px 0;border-top:1px solid #e6ece7}summary{cursor:pointer;overflow-wrap:anywhere}textarea{width:100%;min-height:67px;border:1px solid #c0cdc6;border-radius:5px;padding:8px;margin:7px 0}p{margin:8px 0;line-height:1.5}.errorMark{color:#903e31}.muted{color:#60716a}#state{max-width:100%;overflow-wrap:anywhere} [hidden]{display:none!important}@media(max-width:880px){.primary,.bottom{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}.metric+.metric{border:0}.filters label{flex:1}}@media(max-width:480px){.islands{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}header,main{padding:12px}.panel{padding:12px}.filters input,.filters select{width:100%}}
+</style>
+</head><body>
+<header><h1>TraceAtlas</h1><div><strong>采集证据</strong><br><small id="project">等待数据</small></div><div class="spacer"></div><button id="live" hidden>返回实时</button><label class="import">打开导出 JSON<input type="file" id="load" accept=".json,application/json"></label></header>
+<main>
+<div id="state" class="hint status" role="status" aria-live="polite"></div>
+<form id="filters" class="panel filters">
+<label>起始时间（本地）<input type="datetime-local" name="from" step="1"></label><label>截止时间（不含）<input type="datetime-local" name="to" step="1"></label>
+<label>会话<select name="session_id"></select></label><label>轮次<select name="turn_id"></select></label><label>运行<select name="run_id"></select></label><label>声明<select name="claim_id"></select></label>
+<button type="submit">应用范围</button><button type="button" id="reset-scope">全部范围</button>
+</form>
+<div class="stats" id="stats"></div>
+<div class="primary"><section class="panel"><h2>文件群岛</h2><div id="legend" class="legend"></div><div class="islands"><div><h3>测试岛</h3><div class="list" id="tests"></div></div><div><h3>项目岛</h3><div class="list" id="projects"></div></div></div><div id="routes"></div><div id="filemap"></div></section>
+<section class="panel"><div class="row"><h2>选中对象</h2><button id="clear" hidden>清除</button></div><div id="detail"></div></section></div>
+<section class="panel"><h2>声明、运行与编辑</h2><div id="tracks"></div></section>
+<div class="bottom"><section class="panel"><h2>消息与用户反馈</h2><div id="activity"></div></section><section class="panel"><h2>采集缺口</h2><div id="gaps"></div></section></div>
+<section class="panel"><h2>证据明细</h2><div id="evidence"></div><details id="log"><summary>工作区原始事件</summary><div id="event-log" class="list scroll"></div><button id="log-next" hidden>载入下一页</button></details></section>
+<section class="panel"><h2>介入草稿</h2><div id="context" class="hint"></div><textarea id="draft" aria-label="提问或修改要求" placeholder="输入希望 Agent 核查的问题"></textarea><div class="bar"><button id="save" disabled>下载草稿</button><button id="save-context" disabled>下载 CLI 上下文</button><button id="submit-prompt" hidden>提交给 Codex</button><span class="hint">CLI 可读取 selection.json 中的选中对象与证据。</span></div>
+<details id="feedback-form" hidden><summary>录入手工验证结果</summary><label>操作步骤<textarea id="steps"></textarea></label><label>观察结果<textarea id="result"></textarea></label><button id="submit-feedback">提交手工反馈</button></details><p class="hint" id="receipt" role="status"></p></section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const onlineHost=/^https?:$/.test(location.protocol);
+let online=onlineHost, atlas=null, bundle={}, scope={}, catalog={}, picked=null, selectedSymbol=null;
+let posting=false;
+const token=document.querySelector('meta[name=traceatlas-action-token]')?.content;
+let logAfter=0, logTicket=0;
+let generation=0, evidenceRequest=0, busy=false, selectionContext={}, openEvidence=null;
+const colors={D1:'#9ec4ae',D2:'#4f947a',D3:'#42639b',D4:'#6f547d',unknown:'#b3b8b2'};
+const levels=Object.keys(colors);
+const count=n=>Number(n??0).toLocaleString('zh-CN');
+const stamp=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):'时间未知';
+const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
+const hint=s=>node('p',s,'hint');
+const action=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b};
+const heading=(host,text)=>host.append(node('h3',text));
+const raw=x=>node('pre',JSON.stringify(x,null,2),'raw');
+const group=(host,name,items)=>{const d=node('details');d.append(node('summary',name),...items);host.append(d);return d};
+const sourceLabels={observed:'实时观测',historical:'历史资料',synthetic:'合成样本',derived:'派生'};
+function note(s,error=false){$('state').textContent=s;$('state').classList.toggle('error',error)}
+function bar(stats){const s=node('span',null,'strip');s.title=levels.map(l=>l+' '+(stats?.depths?.[l]||0)).join(' · ');for(const l of levels){const n=stats?.depths?.[l];if(n){const i=node('i');i.style.flex=String(n);i.style.background=colors[l];s.append(i)}}return s}
+function addList(host,items,empty='当前范围没有记录。'){if(!items.length){host.append(hint(empty));return}const wrap=node('div',null,'list scroll');wrap.append(...items);host.append(wrap)}
+function showEvidence(title,obj){const h=$('evidence');h.replaceChildren(node('strong',title));const text=obj.diff??obj.text;
+ if(typeof text==='string'){h.append(node('pre',text,'raw'));group(h,'完整记录',[raw(obj)])}else h.append(raw(obj))}
+function enc(id){return encodeURIComponent(id)}
+async function get(path){const res=await fetch(path,{cache:'no-store'});if(!res.ok)throw Error('HTTP '+res.status);return res.json()}
+function remember(a){for(const key of ['turns','runs','claims'])for(const item of a[key]||[]){const id=item[key==='turns'?'turn_id':key==='runs'?'run_id':'claim_id'];if(id)catalog[key].set(id,item)}}
+function options(name,pairs){const sel=$('filters').elements[name], prior=sel.value;
+ const choices=[new Option('全部',''),...pairs.map(([id,label])=>new Option(label,id))];
+ if(!choices.some(c=>c.value===scope[name])&&scope[name])choices.push(new Option(scope[name],scope[name]));
+ sel.replaceChildren(...choices);sel.value=!online&&scope[name]?scope[name]:choices.some(c=>c.value===prior)?prior:(scope[name]||'');
+}
+function filters(){
+ options('session_id',[...new Set([...catalog.turns.values(),...catalog.runs.values()].map(x=>x.session_id).filter(Boolean))].map(x=>[x,x]));
+ options('turn_id',[...catalog.turns].map(([id])=>[id,id]));
+ options('run_id',[...catalog.runs].map(([id,r])=>[id,stamp(r.start)+' · '+id.slice(-8)]));
+ options('claim_id',[...catalog.claims].map(([id,c])=>[id,c.text||id]));
+ for(const el of $('filters').elements)el.disabled=!online;
+}
+function metric(label,value){const m=node('div',null,'metric');m.append(node('small',label),node('strong',value));return m}
+function stats(){const s=atlas.stats;
+ $('stats').replaceChildren(metric('测试运行',count(atlas.runs.length)),metric('执行实例',count(s.count)),metric('已分类',count(s.classified)+' / '+count(s.count)),metric('失败或错误',count(s.failures)),metric('通过率 · 分母 '+count(s.pass_denominator),s.pass_rate==null?'—':(100*s.pass_rate).toFixed(1)+'%'))}
+function choose(type,id,role){picked={type,id,role};selectedSymbol=null;clearEvidence();drawDetail();drawIslands();drawContext()}
+function resetLog(){logAfter=0;++logTicket;$('log').open=false;$('event-log').replaceChildren();$('log-next').hidden=true}
+async function moreEvents(){const ticket=++logTicket,next=$('log-next');next.disabled=true;
+ try{let rows,more,after=logAfter;if(online){const result=await get('/v1/events?after='+logAfter+'&limit=40');rows=result.items;more=result.has_more;after=result.next_cursor}
+ else{const all=exportedEvents().filter(x=>x.sequence>logAfter);rows=all.slice(0,40);more=all.length>40;if(rows.length)after=rows.at(-1).sequence}
+ if(ticket!==logTicket)return;logAfter=after;const h=$('event-log');if(!h.childElementCount&&!rows.length)h.append(hint(online?'当前没有原始事件。':'此导出未包含原始事件。'));
+ for(const r of rows)h.append(evidenceBtn('event',r.event_id,'#'+r.sequence+' '+r.event_type));next.hidden=!more
+ }catch(err){if(ticket===logTicket)note('读取原始事件失败 · '+err.message,true)}finally{next.disabled=false}}
+$('log').ontoggle=()=>{if($('log').open&&!$('event-log').childElementCount)moreEvents()};$('log-next').onclick=moreEvents;
+function clearEvidence(){evidenceRequest++;openEvidence=null;$('evidence').replaceChildren(hint('选择原始事件、编辑、运行或版本，查看可用明细。'))}
+function drawIslands(){
+ for(const [role,host] of [['test',$('tests')],['project',$('projects')]]){
+  const nodes=atlas.islands.filter(x=>x.role===role).map(x=>{const b=action('',()=>choose('island',x.name,role),'island');b.append(node('strong',x.name),bar(x.stats),node('small',x.files.length+' 个文件 · '+x.stats.count+' 次执行'));
+    b.setAttribute('aria-pressed',String(picked?.type==='island'&&picked.id===x.name&&picked.role===role));return b});
+  host.replaceChildren(...(nodes.length?nodes:[hint('当前范围无岛屿。')]));
+ }
+ const r=$('routes');r.replaceChildren();if(atlas.edges.length){heading(r,'已确认的动态映射');const list=node('div',null,'list scroll');
+ for(const e of atlas.edges)list.append(action(e.test_island+' → '+e.project_island+' · '+e.count,()=>choose('island',e.project_island,'project')));
+ r.append(list)}
+ const map=$('filemap');map.replaceChildren();
+ const g=picked?.type==='island'&&atlas.islands.find(x=>x.name===picked.id&&x.role===picked.role);
+ if(g){heading(map,'岛内文件');map.append(hint('六边形面积随执行数增加。颜色表示已分类实例的平均深度，灰色表示深度未知。'));
+ const source=g.role==='test'?atlas.test_files:atlas.files;const byPath=new Map(source.map(f=>[f.path,f]));const entries=g.files.map(path=>byPath.get(path)).filter(Boolean);
+ const max=Math.max(1,...entries.map(f=>f.stats.count));const buttons=entries.map(f=>{const b=action('',()=>choose('file',f.file_id||f.path,g.role),'hexfile');
+  const mark=node('i'),side=Math.sqrt(f.stats.count/max)*25+10;mark.style.width=side+'px';mark.style.height=side+'px';mark.style.background=f.stats.mean_depth==null?colors.unknown:colors['D'+Math.round(f.stats.mean_depth)];
+  b.title=f.path+' · '+f.stats.count+' 次执行';b.append(mark,node('span',f.path));return b});addList(map,buttons)}
+}
+function eventBtn(id){return action(id,()=>evidence('event',id))}
+const xBy=id=>atlas.executions.find(e=>e.execution_id===id);
+function executionBtn(id){const x=xBy(id);return action((x?.nodeid||id)+' · '+(x?.outcome||'unknown'),()=>choose('execution',id))}
+function evidenceBtn(kind,id,label){return action(label||id,()=>evidence(kind,id))}
+function entityButtons(host,title,items,make){if(!items?.length)return;heading(host,title);addList(host,items.map(make))}
+function drawDetail(){
+ const h=$('detail');h.replaceChildren();const p=picked;$('clear').hidden=!p;selectionContext={};
+ if(!p){h.append(hint('从岛屿、文件或时间轨选择要核查的证据。'));return}
+ if(p.type==='island'){
+  const g=atlas.islands.find(x=>x.name===p.id&&x.role===p.role);if(!g){h.append(hint('所选岛屿位于当前范围之外。'));return}
+  selectionContext.island_id=g.role+'/'+g.name;selectionContext.evidence_ids=g.executions.slice(0,32).map(i=>xBy(i)?.start_event).filter(Boolean);h.append(node('p',(g.role==='test'?'测试岛 ':'项目岛 ')+g.name,'path'),bar(g.stats),hint('去重执行 '+g.stats.count+' 次 · 失败或错误 '+g.stats.failures+' 次'));
+  addList(h,g.files.map(path=>{const f=(g.role==='test'?atlas.test_files:atlas.files).find(x=>x.path===path);const b=action('',()=>choose('file',f?.file_id||path,g.role),'fileRow');b.append(node('span',path),bar(f?.stats),node('small',String(f?.stats?.count??0)));return b}));return;
+ }
+ if(p.type==='file'){
+  const f=(p.role==='test'?atlas.test_files:atlas.files).find(x=>(x.file_id||x.path)===p.id);if(!f){h.append(hint('所选文件位于当前范围之外。'));return}
+  if(f.file_id)selectionContext.file_id=f.file_id;selectionContext.path=f.path;
+  const ids=p.role==='test'?f.executions.map(i=>xBy(i)?.start_event):atlas.relations.filter(r=>r.target_path===f.path&&r.verified).map(r=>r.event_id);
+  selectionContext.evidence_ids=[...new Set([...ids,...atlas.edits.filter(e=>e.file_id===f.file_id).map(e=>e.event_id)].filter(Boolean))].slice(0,32);
+  h.append(node('p',f.path,'path'),bar(f.stats),hint('已分类 '+f.stats.classified+' / '+f.stats.count+' · 平均深度 '+(f.stats.mean_depth==null?'未知':f.stats.mean_depth.toFixed(2))));
+  if(f.file_id)h.append(evidenceBtn('file',f.file_id,'查看文件历史'));
+  if(f.columns?.length){
+   heading(h,'代码位置');h.append(hint('上柱为关联执行数，下柱为该版本位置累计增删行。两个方向各用独立尺度。'));
+   const chart=node('div',null,'codechart'),up=Math.max(1,...f.columns.map(c=>c.executions.length)),down=Math.max(1,...f.columns.map(c=>c.added+c.deleted));
+   for(const c of f.columns){
+    const b=action('',()=>{selectedSymbol=c.symbol_id;drawDetail();drawContext()},'column');b.title=c.name+' · '+c.version_id;b.setAttribute('aria-pressed',String(selectedSymbol===c.symbol_id));
+    for(const [cls,v,max] of [['upper',c.executions.length,up],['lower',c.added+c.deleted,down]]){const wrap=node('span',null,cls),i=node('i');i.style.height=String(100*v/max)+'%';wrap.append(i);b.append(wrap)}
+    b.append(node('span',c.name));chart.append(b)
+   }h.append(chart);
+   const c=f.columns.find(x=>x.symbol_id===selectedSymbol);
+   if(c){selectionContext.symbol_id=c.symbol_id;selectionContext.version_id=c.version_id;
+    selectionContext.evidence_ids=[...new Set([...atlas.relations.filter(r=>r.verified&&r.version_id===c.version_id&&r.lines.some(n=>n>=c.start&&n<=c.end)).map(r=>r.event_id),...atlas.edits.filter(e=>e.file_id===f.file_id&&[e.before_version_id,e.after_version_id].includes(c.version_id)).map(e=>e.event_id)])].slice(0,32);
+    h.append(node('p',c.name+' · L'+c.start+'–'+c.end,'path'),hint('关联执行 '+c.executions.length+' · +'+c.added+' / −'+c.deleted+' 行'),evidenceBtn('version',c.version_id,'查看该版本 '+c.version_id));
+    const sourceEdits=atlas.edits.filter(e=>e.file_id===f.file_id&&[e.before_version_id,e.after_version_id].includes(c.version_id));
+    entityButtons(h,'该版本相关编辑',sourceEdits,e=>evidenceBtn('edit',e.edit_id));
+    entityButtons(h,'该位置的执行',c.executions,executionBtn);
+   }
+  }
+  entityButtons(h,'文件版本',f.versions,id=>evidenceBtn('version',id));entityButtons(h,'文件编辑',f.edits,id=>evidenceBtn('edit',id));entityButtons(h,'关联执行',f.executions,executionBtn);return;
+ }
+ if(p.type==='run'){const r=atlas.runs.find(x=>x.run_id===p.id);if(r){
+  selectionContext.run_id=r.run_id;selectionContext.evidence_ids=[r.start_event];h.append(node('p',r.run_id,'path'),hint(stamp(r.start)+' · '+(r.end?'已结束':'进行中或缺结束事件')+' · '+r.executions.length+' 次执行'),evidenceBtn('run',r.run_id,'运行明细'),eventBtn(r.start_event));
+  scopeButton(h,'run_id',r.run_id,'仅看本次运行');entityButtons(h,'收集错误',r.collection_errors,eventBtn);entityButtons(h,'执行实例',r.executions,executionBtn);return}}
+ if(p.type==='execution'){const x=xBy(p.id);if(x){
+  selectionContext.execution_id=x.execution_id;selectionContext.run_id=x.run_id;selectionContext.evidence_ids=[x.start_event,...x.depth_evidence].filter(Boolean);
+  h.append(node('p',x.nodeid,'path'),hint(x.outcome+' · '+x.depth+' · '+(x.depth_reason||'缺少深度依据')),evidenceBtn('execution',x.execution_id,'完整执行明细'),eventBtn(x.start_event));
+  entityButtons(h,'pytest 阶段',x.phases,v=>evidenceBtn('event',v.event_id,v.phase+' · '+v.outcome));
+  for(const r of atlas.relations.filter(v=>v.execution_id===x.execution_id)){const line=node('p');line.append(node('span',(r.target_path||'路径未知')+' · '+(r.verified?'已关联版本':'版本未确认')+' · '+r.lines.length+' 行 '),eventBtn(r.event_id));if(r.version_id)line.append(evidenceBtn('version',r.version_id,'版本'));h.append(line)}return}}
+ if(p.type==='claim'){const c=atlas.claims.find(x=>x.claim_id===p.id);if(c){
+  selectionContext.evidence_ids=[c.event_id];h.append(node('p',c.text||c.claim_id,'path'),hint('声明通过 '+(c.claimed_passed??'未知')+' 项'),evidenceBtn('claim',c.claim_id,'核验明细'),eventBtn(c.event_id));scopeButton(h,'claim_id',c.claim_id,'仅看已关联运行');
+  for(const l of c.links||[])h.append(node('p',(l.status||'unverified')+' · 实际通过 '+(l.observed_passed??'未知')+' · '+(l.basis||'依据未知')));return}}
+ if(p.type==='edit'){const e=atlas.edits.find(x=>x.edit_id===p.id);if(e){
+  selectionContext.file_id=e.file_id;selectionContext.path=e.path;selectionContext.evidence_ids=[e.event_id];h.append(node('p',e.path,'path'),hint(e.operation+' · +'+(e.diff?.added??'未知')+' / −'+(e.diff?.deleted??'未知')+' 行 · '+e.before_quality),evidenceBtn('edit',e.edit_id,'查看差异'),eventBtn(e.event_id));
+  if(e.before_version_id)h.append(evidenceBtn('version',e.before_version_id,'前版本'));if(e.after_version_id)h.append(evidenceBtn('version',e.after_version_id,'后版本'));return}}
+ h.append(hint('当前范围没有此对象。'));
+}
+function scopeButton(host,key,id,label){if(online)host.append(action(label,()=>{const f=$('filters');f.elements[key].value=id;f.requestSubmit()}))}
+function drawTracks(){
+ const h=$('tracks');h.replaceChildren();
+ for(const [title,type,rows,key,format] of [['◇ 声明','claim',atlas.claims,'claim_id',r=>r.text||r.claim_id],['● 运行','run',atlas.runs,'run_id',r=>stamp(r.start)+' · '+r.stats.count+' 次执行'],['│ 编辑','edit',atlas.edits,'edit_id',r=>r.path+' · '+r.operation]]){
+  const rail=node('div',null,'rail');rail.append(node('span',title));addList(rail,rows.map(r=>action(format(r),()=>choose(type,r[key]),'subtle')));h.append(rail)
+ }
+}
+function drawActivity(){
+ const h=$('activity');h.replaceChildren();
+ for(const [name,items] of [['消息',atlas.messages],['介入',atlas.interactions],['用户反馈',atlas.feedback]]){
+  if(!items?.length)continue;
+  const inner=node('div',null,'scroll');
+  for(const e of items){const row=node('p');row.append(node('span',(e.role||e.status||'')+' '+(e.text||e.result||e.interaction_id||'')+' '),eventBtn(e.event_id));inner.append(row)}
+  group(h,name+' · '+items.length,[inner])
+ }if(!h.childElementCount)h.append(hint('当前范围无消息、介入或反馈。'));
+ const gaps=$('gaps');gaps.replaceChildren();if(!atlas.gaps.length){gaps.append(hint('当前范围没有已记录的采集缺口。'));return}
+ const inner=node('div',null,'scroll');for(const g of atlas.gaps){const d=node('details');d.append(node('summary',(g.reason||'原因未知')+(g.path?' · '+g.path:'')),raw(g),eventBtn(g.event_id));inner.append(d)}gaps.append(inner);
+}
+function drawContext(){const ctx=currentContext();$('context').textContent=[ctx.path,ctx.symbol_id,ctx.execution_id,ctx.run_id,ctx.island_id,ctx.project_id].filter(Boolean).join(' · ')||'等待项目数据';$('save').disabled=!atlas||!$('draft').value.trim();$('save-context').disabled=!atlas;
+ const available=Boolean(online&&token&&atlas);$('submit-prompt').hidden=!available;$('feedback-form').hidden=!available;
+ $('submit-prompt').disabled=posting||!$('draft').value.trim();$('submit-feedback').disabled=posting||!$('steps').value.trim()||!$('result').value.trim()}
+function currentContext(){return {project_id:atlas?.project_id,time_range:{from:atlas?.scope?.from_time??null,to:atlas?.scope?.to_time??null},...(atlas?.scope?.run_id?{run_id:atlas.scope.run_id}:{}),...selectionContext}}
+const endpoints={file:id=>'/v1/files/'+enc(id)+'/history',version:id=>'/v1/versions/'+enc(id),run:id=>'/v1/runs/'+enc(id),execution:id=>'/v1/executions/'+enc(id),edit:id=>'/v1/edits/'+enc(id),claim:id=>'/v1/claims/'+enc(id)+'/evidence'};
+function exportedEvents(){return Array.isArray(bundle.events)?bundle.events:Array.isArray(bundle.events?.items)?bundle.events.items:[]}
+function localEvidence(type,id){
+ if(type==='version'&&bundle.versions?.[id])return bundle.versions[id];
+ if(type==='edit'&&bundle.edits?.[id])return bundle.edits[id];
+ const e=exportedEvents(),dict=atlas;
+ if(type==='event')return e.find(x=>x.event_id===id);
+ if(type==='version'){const version=bundle.versions?.[id]||e.find(x=>x.payload?.version_id===id)?.payload;
+   return version?{version,object:bundle.objects?.[version.blob_hash]??'原始字节见本机对象存储'}:undefined}
+ if(type==='file')return {file:dict.files.find(f=>f.file_id===id),edits:dict.edits.filter(x=>x.file_id===id),events:e.filter(x=>x.payload?.file_id===id)};
+ const [key,list]=({run:['run_id',dict.runs],execution:['execution_id',dict.executions],edit:['edit_id',dict.edits],claim:['claim_id',dict.claims]})[type];
+ const summary=list.find(v=>v[key]===id);return summary&&{summary,events:e.filter(x=>x[key]===id||x.payload?.[key]===id)};
+}
+async function evidence(type,id){
+ const req=++evidenceRequest;openEvidence={type,id};$('evidence').replaceChildren(hint('正在读取 '+id+' …'));
+ try{const data=online?(type==='event'?await get('/v1/events/'+enc(id)):await get(endpoints[type](id))):localEvidence(type,id);
+ if(req!==evidenceRequest)return;
+ if(data==null){$('evidence').replaceChildren(hint('该导出未包含 '+id+' 的明细。可在采集器服务中按此 ID 查询。'));return}
+ showEvidence(id,data)
+ }catch(err){if(req===evidenceRequest)$('evidence').replaceChildren(hint('读取失败 · '+err.message))}
+}
+function render(){filters();stats();drawIslands();drawDetail();drawTracks();drawActivity();drawContext();
+ $('project').textContent=atlas.project+' · '+(sourceLabels[atlas.scope?.kind]||atlas.scope?.kind||'来源待确认')+' · '+atlas.rule_version;
+ $('live').hidden=online||!onlineHost;
+ note((online?'实时查询':'离线导出')+' · 提交游标 '+atlas.as_of_sequence+(online?' · 每 3 秒检查新增事件':' · 时间与会话范围以导出时的投影为准'));
+}
+function emptyCatalog(){return {turns:new Map(),runs:new Map(),claims:new Map()}}
+function compatible(value){return value&&value.schema_version===1&&value.stats&&['runs','executions','files','edits','claims','test_files','islands','edges','relations','gaps','turns'].every(k=>Array.isArray(value[k]))}
+async function refresh(force){
+ if(!online||busy&&!force)return;const token=++generation;busy=true;
+ try{
+  if(!force&&atlas){const suffix=await get('/v1/events?after='+encodeURIComponent(atlas.as_of_sequence)+'&limit=1');if(token!==generation||!suffix.items.length)return}
+  const data=await get('/v1/atlas?'+new URLSearchParams(scope));if(token!==generation)return;
+  if(!compatible(data))throw Error('无法识别服务返回的投影版本');
+  atlas=data;remember(data);render();if(openEvidence)evidence(openEvidence.type,openEvidence.id)
+ }catch(err){if(token===generation)note('实时查询失败 · '+err.message,true)}
+ finally{if(token===generation)busy=false}
+}
+$('filters').onsubmit=e=>{e.preventDefault();const f=$('filters'),args={};for(const [k,v] of new FormData(f)){if(v)args[k]=['from','to'].includes(k)?new Date(v).toISOString():v}
+ if(args.from&&args.to&&args.from>=args.to){note('起始时间需早于截止时间。',true);return}
+ scope=args;picked=null;selectedSymbol=null;clearEvidence();refresh(true)
+};
+$('clear').onclick=()=>{picked=null;selectedSymbol=null;clearEvidence();drawDetail();drawIslands();drawContext()};
+$('reset-scope').onclick=()=>{scope={};$('filters').reset();picked=null;selectedSymbol=null;clearEvidence();refresh(true)};
+for(const key of ['draft','steps','result'])$(key).oninput=drawContext;
+async function submit(kind){
+ if(posting||!online||!token)return;
+ const data=kind==='interactions'?{prompt:$('draft').value,context:currentContext()}:{steps:$('steps').value,result:$('result').value,context:currentContext()};
+ posting=true;drawContext();$('receipt').textContent='正在提交…';
+ try{const response=await fetch('/v1/'+kind,{method:'POST',headers:{'Content-Type':'application/json','X-TraceAtlas-Token':token},body:JSON.stringify(data)});
+  const r=await response.json();if(!response.ok)throw Error(r.error||('HTTP '+response.status));const id=r.interaction_id||r.feedback_id||r.event_id||r.id||'';
+  $('receipt').textContent=(kind==='interactions'?'已提交给 Codex':'已录入手工反馈')+' · '+id;
+  if(kind==='interactions')$('draft').value='';else{$('steps').value='';$('result').value=''}
+  refresh(true)
+ }catch(e){$('receipt').textContent='提交失败 · '+e.message}
+ finally{posting=false;drawContext()}
+}
+$('submit-prompt').onclick=()=>submit('interactions');$('submit-feedback').onclick=()=>submit('feedback');
+function download(name,value){const a=node('a');const u=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
+$('save').onclick=()=>download('traceatlas-draft.json',{prompt:$('draft').value,context:currentContext()});
+$('save-context').onclick=()=>download('selection.json',currentContext());
+function openExport(parsed){const data=parsed.atlas||parsed;if(!compatible(data))throw Error('需要 schema_version=1 的 TraceAtlas 投影');
+ online=false;++generation;busy=false;scope={};$('filters').reset();resetLog();bundle=parsed;atlas=data;
+ for(const [k,v] of Object.entries(data.scope||{})){const id=k==='from_time'?'from':k==='to_time'?'to':k;if(['from','to'].includes(id)&&v){const t=new Date(v);if(Number.isFinite(+t))$('filters').elements[id].value=new Date(t.getTime()-t.getTimezoneOffset()*60000).toISOString().slice(0,19)}else if(['turn_id','run_id','claim_id','session_id'].includes(id)&&v)scope[id]=v}picked=null;selectedSymbol=null;catalog=emptyCatalog();clearEvidence();remember(atlas);render()}
+$('load').onchange=async e=>{const input=e.target,file=input.files[0];if(!file)return;try{openExport(JSON.parse(await file.text()))}
+ catch(err){note('打开导出失败 · '+err.message,true)}finally{input.value=''}};
+$('live').onclick=()=>{online=true;resetLog();bundle={};atlas=null;scope={};picked=null;selectedSymbol=null;catalog=emptyCatalog();$('filters').reset();clearEvidence();refresh(true)};
+catalog=emptyCatalog();filters();clearEvidence();
+for(const l of levels){const s=node('span'),i=node('i');i.style.background=colors[l];s.append(i,document.createTextNode(l==='unknown'?'未知':l));$('legend').append(s)}
+const embedded=$('traceatlas-snapshot');if(embedded){try{openExport(JSON.parse(embedded.textContent))}catch(err){note('内嵌快照读取失败 · '+err.message,true)}}else if(online){refresh(true)}else note('打开采集器导出的 JSON，离线检查文件、运行和测试证据。');
+if(onlineHost)setInterval(()=>refresh(false),3000);
+</script>
+</body></html>

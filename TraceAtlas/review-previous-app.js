@@ -1,8 +1,14 @@
-(function(root){
+(async function(root){
   'use strict';
   const $=id=>document.getElementById(id),E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const params=new URLSearchParams(location.search),dataset=params.get('dataset')==='sszx'?'sszx':'sts2';
-  const M=VerificationModel.build(dataset==='sts2'?STS2_DATA:SSZX_DATA);
+  const params=new URLSearchParams(location.search),dataset=params.get('dataset')||'sts2';
+  try{await root.TraceAtlasSource.ready;}catch(error){
+    const notice=document.createElement('div');notice.className='integration-fatal';
+    const p=document.createElement('p');p.textContent='采集数据读取失败：'+error.message;
+    const a=document.createElement('a');a.href='?dataset=sts2';a.textContent='返回历史数据';notice.append(p,a);document.body.append(notice);
+    root.TraceAtlasSource.resolveReady();return;
+  }
+  const M=VerificationModel.build(dataset==='collector'?root.TraceAtlasSource.data:dataset==='sts2'?STS2_DATA:SSZX_DATA);
   TestEvidence.attach(M);M.references=ReferenceAtlas.extract(M);M.mapScope=TestEvidence.mapScope(M);
   const depthCeiling=TestEvidence.depthCeiling(M.mapScope),data=ReviewData.build(M,dataset==='sts2'?PYTEST_DEPTH:null);
   const islandFlow=root.IslandFlow;
@@ -13,14 +19,15 @@
   }
   const depthPalette=islandFlow??root.TestMapView;
   const depthPanel=$('depth-inspector');
+  if(dataset==='collector')depthPalette.names[3]='D3 外部系统';
   islandFlow?.prepare(M,data);
   const chronological=[...M.events].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)||a.index-b.index),eventIndex=new Map(chronological.map((e,i)=>[e.id,i]));
   const flatModeButton=document.querySelector('[data-map-mode="depth-flat"]');
   const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,
     mapMode:flatModeButton&&data.unit==='instance'?'depth-flat':'structure'};
   const view={session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,playMode:'turn',claim:null,level:null,basis:null,item:null,pin:null,clock:data.max};
-  const tierNames={command_or_output:'命令／输出定位',source_inferred:'历史源码推断',fixture_and_summary:'临时目录与摘要推断',nearby_version_only:'邻近版本候选',failed:'输出记录失败',error:'输出记录错误'};
-  const resultNames={pass:'通过',fail:'失败',error:'错误',unknown:'逐项结果未确认',pending:'进行中',skipped:'跳过',mixed:'部分通过',blocked:'启动受阻'};
+  const tierNames={collector_observed:'采集器逐实例观测',command_or_output:'命令／输出定位',source_inferred:'历史源码推断',fixture_and_summary:'临时目录与摘要推断',nearby_version_only:'邻近版本候选',failed:'输出记录失败',error:'输出记录错误'};
+  const resultNames={xfailed:'预期失败（XFAIL）',xpassed:'意外通过（XPASS）',pass:'通过',fail:'失败',error:'错误',unknown:'逐项结果未确认',pending:'进行中',skipped:'跳过',mixed:'部分通过',blocked:'启动受阻'};
   let mapSnapshot=null,renderScope=null,depthComposition=null,depthScope='',playing=null,playbackGeneration=0;
   const dateFormatter=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}),timeCache=new Map();
   const time=t=>{const key=+new Date(t);if(!timeCache.has(key)){if(timeCache.size>=6000)timeCache.clear();timeCache.set(key,dateFormatter.format(key));}return timeCache.get(key);};
@@ -86,7 +93,7 @@
     $('unit-label').textContent='单位：'+units+(view.runIds.length?' · 当前运行':' · 当前时段');
     if(view.turn){
       const turn=turnMap.get(view.turn);
-      $('scope-label').textContent=M.sessions.get(turn.session).code+' · 第 '+turn.number+' 轮 · '+view.runIds.length+' 次运行';
+      $('scope-label').textContent=M.sessions.get(turn.session).code+(turn.unassigned?' · 未关联轮次':' · 第 '+turn.number+' 轮')+' · '+view.runIds.length+' 次运行';
       $('unit-label').textContent='单位：'+units+' · 当前对话轮次';
       $('clear-selection').hidden=false;
     }
@@ -95,6 +102,7 @@
     depthComposition=AtlasViewsRender();
     if(depthPanel)root.MapDepthFlow.showComposition(depthPanel,depthComposition,depthPalette.colors,depthPalette.names,E,filterDepth,()=>selectFile(null));
     renderDetail(agg);
+    document.dispatchEvent(new CustomEvent('atlas-selection-change'));
   }
   function AtlasViewsRender(){
     const context=ctx();
@@ -115,7 +123,7 @@
     if(!turnMap.has(key)){
       const number=(sessionNumbers.get(e.session)||0)+1;
       sessionNumbers.set(e.session,number);
-      turnMap.set(key,{key,number,session:e.session,start:Date.parse(e.time),end:Date.parse(e.time),events:[],runs:[],claims:[]});
+      turnMap.set(key,{key,number,unassigned:e.unassignedTurn,session:e.session,start:Date.parse(e.time),end:Date.parse(e.time),events:[],runs:[],claims:[]});
     }
     const turn=turnMap.get(key);
     turn.events.push(e);turn.end=Math.max(turn.end,Date.parse(e.time));
@@ -133,7 +141,7 @@
   const cycleLabels=new Map();
   for(const turn of turnMap.values()){
     turn.runs.sort((a,b)=>Date.parse(a.start)-Date.parse(b.start));
-    turn.runs.forEach((r,i)=>cycleLabels.set(r.id,M.sessions.get(turn.session).code+' · 第 '+turn.number+' 轮 · 循环 '+(i+1)));
+    turn.runs.forEach((r,i)=>cycleLabels.set(r.id,M.sessions.get(turn.session).code+(turn.unassigned?' · 未关联轮次':' · 第 '+turn.number+' 轮')+' · 循环 '+(i+1)));
   }
   let manualTurn=null;
   function promptOf(turn){
@@ -198,7 +206,7 @@
     const choices=[...turnMap.values()].filter(t=>(view.session==='all'||t.session===view.session)&&t.start<=view.range[1]&&t.end>=view.range[0]);
     const turn=turnMap.get(manualTurn||focused)||choices[0];
     const selector=$('turn-choice'),host=$('turn-detail');
-    const title=t=>M.sessions.get(t.session).code+' · 第 '+t.number+' 轮';
+    const title=t=>M.sessions.get(t.session).code+(t.unassigned?' · 未关联轮次':' · 第 '+t.number+' 轮');
     const options=turn&&!choices.some(t=>t.key===turn.key)?[...choices,turn].sort((a,b)=>a.start-b.start):choices;
     const optionsKey=options.map(t=>t.key).join('|');
     if(optionsKey!==turnOptionsKey){turnOptionsKey=optionsKey;selector.replaceChildren(new Option(options.length?'选择对话轮次':'当前范围无对话',''),...options.map(t=>new Option(title(t)+' · '+time(t.start),t.key)));}
@@ -275,10 +283,10 @@
       for(const r of runs){const x=scale(r.time);svg+='<circle class="time-event" role="button" tabindex="0" data-time-run="'+E(r.id)+'" cx="'+x+'" cy="36" r="2.3" fill="#a9b5cb"><title>'+E(cycleLabels.get(r.id))+' · '+runLabel(r)+' · '+time(r.time)+' · '+r.items.length+' 个身份条目</title></circle>';}
       svg+='</g>';
       for(const c of claims){const x=scale(c.time);svg+='<path class="time-event" role="button" tabindex="0" data-time-claim="'+c.id+'" d="M'+x+' 9l4 5-4 5-4-5Z" fill="white" stroke="'+(c.candidates.length?'#8f94bc':'#bdad94')+'"><title>C'+(c.id+1)+' · '+c.reported_passes+' passed · '+c.candidates.length+' 个运行候选 · '+E(c.candidates.map(id=>cycleLabels.get(id)).join(' / '))+'\n'+time(c.time)+'</title></path>';}
-      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path d="M'+x+' '+(test?51:58)+'v6" stroke="'+(test?'#b4a5c5':'#a9bdbb')+'" stroke-width="1" opacity=".7"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
+      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path class="time-event" role="button" tabindex="0" data-time-edit="'+E(e.id)+'" d="M'+x+' '+(test?51:58)+'v6" stroke="'+(test?'#b4a5c5':'#a9bdbb')+'" stroke-width="1" opacity=".7"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
       svg+='<path id="time-cursor" stroke="#6578a6" stroke-width="1" opacity=".5"/></g></svg>';
       const host=$('timeline');host.innerHTML=svg;
-      host.onclick=e=>{const run=e.target.closest('[data-time-run]'),claim=e.target.closest('[data-time-claim]');if(run)selectRun(run.dataset.timeRun);else if(claim)selectClaim(claim.dataset.timeClaim);};
+      host.onclick=e=>{const run=e.target.closest('[data-time-run]'),claim=e.target.closest('[data-time-claim]'),edit=e.target.closest('[data-time-edit]');if(run)selectRun(run.dataset.timeRun);else if(claim)selectClaim(claim.dataset.timeClaim);else if(edit){const row=M.byId.get(edit.dataset.timeEdit);if(row?.editId)document.dispatchEvent(new CustomEvent('atlas-open-evidence',{detail:{family:'edits',id:row.editId}}));else if(row?.editPaths[0])selectFile(row.editPaths[0].toLowerCase());}};
       timelineBase={key,runs,claims,runNodes:new Map([...host.querySelectorAll('[data-time-run]')].map(el=>[el.dataset.timeRun,el])),claimNodes:new Map([...host.querySelectorAll('[data-time-claim]')].map(el=>[Number(el.dataset.timeClaim),el])),selected:new Set(),highlighted:new Set()};
       const fullSpan=data.max-data.min||1,bins=Array(100).fill(0);
       for(const r of data.runs)if(view.session==='all'||r.session===view.session)bins[Math.min(99,Math.floor((r.time-data.min)/fullSpan*100))]++;
@@ -320,15 +328,15 @@
       html+=instanceList(depthComposition.evidence);
     }else if(state.file){
       const f=M.files.get(state.file),s=mapSnapshot?.stats.get(state.file);
-      html+='<div class="detail-path">'+E(f?.path??state.file)+'</div><div class="detail-meta">'+(f?.side==='test'?'测试文件':'项目文件')+' · 与左侧相同运行范围</div><div class="inspector-numbers"><div><strong>'+agg.filtered.length+'</strong><span>'+units+'（含推断）</span></div><div><strong>'+new Set(agg.filtered.map(r=>r.run.id)).size+'</strong><span>关联运行</span></div></div>';
+      html+='<div class="detail-path">'+E(f?.path??state.file)+'</div><div class="detail-meta">'+(f?.side==='test'?'测试文件':'项目文件')+' · 与左侧相同运行范围</div><div class="inspector-numbers"><div><strong>'+agg.filtered.length+'</strong><span>'+units+(dataset==='collector'?'':'（含推断）')+'</span></div><div><strong>'+new Set(agg.filtered.map(r=>r.run.id)).size+'</strong><span>关联运行</span></div></div>';
       if(islandFlow&&s&&data.unit==='instance')html+=islandFlow.fileDepth(s);
       else if(s)html+='<p class="detail-note">源码层级分布：'+s.histogram.map((n,i)=>n?(i===5?'未知':'D'+i)+' × '+n:'').filter(Boolean).join(' · ')+'</p>';
-      if(data.unit==='instance')html+='<p class="detail-note">关联来自源码调用，不表示动态覆盖。相同测试在不同运行中会重复计数。</p>';
+      if(data.unit==='instance')html+='<p class="detail-note">'+(dataset==='collector'?'实例目标来自已记录动态覆盖；执行不等于断言充分。':'关联来自源码调用，不表示动态覆盖。')+'相同测试在不同运行中会重复计数。</p>';
       html+=instanceList(agg.filtered);
       if(data.unit!=='instance'&&f){const d=TestEvidence.depth(f,info(),eventIndex,view.session,M);html+='<div class="inspector-section"><h3>源码层级依据</h3><p class="detail-note">'+E(d.reason)+'</p><pre>'+E(d.hits.join('\n'))+'</pre></div>';}
     }else if(view.turn){
       const turn=turnMap.get(view.turn);
-      html+='<div class="detail-path">'+E(M.sessions.get(turn.session).code)+' · 第 '+turn.number+' 轮</div><div class="detail-meta">'+time(turn.start)+' — '+time(turn.end)+'</div><div class="inspector-numbers"><div><strong>'+turn.runs.length+'</strong><span>本轮运行</span></div><div><strong>'+(view.cumulative?turn.runs.reduce((n,r)=>n+r.items.length,0):agg.rows.length)+'</strong><span>'+units+'（含推断）</span></div></div><p class="detail-note">'+(view.cumulative?'地图叠加所选时段起点至当前轮的 '+agg.selected.length+' 次运行（'+agg.rows.length+' 个条目）；相同测试重复运行会累加。下方列出当前轮运行。':'地图汇总本轮全部已记录运行；文件底座显示截至本轮末的可见文件。点左上某个循环，可进一步查看单次运行。')+'</p>';
+      html+='<div class="detail-path">'+E(M.sessions.get(turn.session).code)+' · 第 '+turn.number+' 轮</div><div class="detail-meta">'+time(turn.start)+' — '+time(turn.end)+'</div><div class="inspector-numbers"><div><strong>'+turn.runs.length+'</strong><span>本轮运行</span></div><div><strong>'+(view.cumulative?turn.runs.reduce((n,r)=>n+r.items.length,0):agg.rows.length)+'</strong><span>'+units+(dataset==='collector'?'':'（含推断）')+'</span></div></div><p class="detail-note">'+(view.cumulative?'地图叠加所选时段起点至当前轮的 '+agg.selected.length+' 次运行（'+agg.rows.length+' 个条目）；相同测试重复运行会累加。下方列出当前轮运行。':'地图汇总本轮全部已记录运行；文件底座显示截至本轮末的可见文件。点左上某个循环，可进一步查看单次运行。')+'</p>';
       if(!turn.runs.length)html+='<p class="detail-note">'+(view.cumulative?'本轮没有定位到测试运行；地图保留此前运行。':'本轮没有定位到测试运行，不使用其他轮次的运行代替。')+'</p>';
       for(const r of turn.runs)html+='<button class="candidate-button" data-turn-detail-run="'+E(r.id)+'">'+E(cycleLabels.get(r.id))+' · '+runLabel(r)+'<br><span class="detail-note">'+r.items.length+' 个身份条目 · 未定位 '+r.missing+'</span></button>';
     }else if(claim){
@@ -352,7 +360,7 @@
     islandFlow?.bindDetail($('detail'),agg.filtered,instanceList);
   }
   function runSummary(r){
-    let html='<div class="detail-path">'+runLabel(r)+' · '+time(r.time)+'</div><div class="detail-meta">'+E(r.id)+'</div><div class="inspector-numbers"><div><strong>'+r.items.length+'</strong><span>身份条目（含推断）</span></div><div><strong>'+r.missing+'</strong><span>摘要通过身份未定</span></div></div>';
+    let html='<div class="detail-path">'+runLabel(r)+' · '+time(r.time)+'</div><div class="detail-meta">'+E(r.id)+'</div><div class="inspector-numbers"><div><strong>'+r.items.length+'</strong><span>身份条目'+(dataset==='collector'?'':'（含推断）')+'</span></div><div><strong>'+r.missing+'</strong><span>摘要通过身份未定</span></div></div>';
     if(r.check){html+='<div class="inspector-section"><h3>'+E(r.check.label)+' · '+E(resultNames[r.check.status]??r.check.status)+'</h3><pre>'+E(r.check.proof)+'</pre></div>';}
     const e=M.byId.get(r.event);if(e)html+='<details><summary>原始输入 / 输出</summary><pre>'+E(VerificationModel.text(e.input))+'\n\n'+E(VerificationModel.text(e.output))+'</pre></details>';
     return html;
@@ -371,7 +379,7 @@
   }
   $('review-dataset').value=dataset;$('review-dataset').onchange=e=>{const url=new URL(location.href);url.searchParams.set('dataset',e.target.value);location.href=url.href;};
   $('original-link').href=(islandFlow?'index.html':'review.html')+'?dataset='+dataset;
-  if($('island-flow-link'))$('island-flow-link').href='island-flow.html?dataset='+dataset;
+
   $('review-session').innerHTML='<option value="all">全部会话</option>'+[...M.sessions.values()].map(s=>'<option value="'+E(s.id)+'">'+s.code+'</option>').join('');
   $('review-session').onchange=e=>{view.session=e.target.value;setRange(data.min,data.max);};
   $('data-counts').textContent=M.events.length.toLocaleString()+' 记录 / '+M.sessions.size+' 会话';
@@ -423,4 +431,6 @@
   let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{renderTimeline();},120);});
   root.researchWorkspace={model:M,data,turns:turnMap,view,state,render,selectRun,selectClaim,selectTurn,selectFile,setRange,ctx,aggregate:active};
   render();
+  root.TraceAtlasSource.resolveReady();
+  document.dispatchEvent(new CustomEvent('atlas-workspace-ready'));
 })(globalThis);
