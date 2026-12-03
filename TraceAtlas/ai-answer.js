@@ -11,7 +11,7 @@
     }
     return text;
   }
-  function render(value,{jump=()=>{},describe=(kind,id)=>kind+': '+id}={}){
+  function render(value,{references=true,jump=()=>{},describe=(kind,id)=>kind+': '+id}={}){
     const host=document.createElement('div');host.className='ai-answer ai-prose';
     const text=normalize(value),citations=new Map();
     const parsed=globalThis.marked?.parse(text,{gfm:true,breaks:false});
@@ -19,7 +19,7 @@
     // Parse inertly, then build fresh elements. No model-supplied attributes or HTML reach the live DOM.
     const doc=new DOMParser().parseFromString(parsed,'text/html');
     function appendText(parent,value,insideCode){
-      if(insideCode){parent.append(document.createTextNode(value));return;}
+      if(insideCode||!references){parent.append(document.createTextNode(value));return;}
       const re=/\[(run|execution|file|event):([^\]\r\n]+)\]/g;let previous=0;
       for(const m of value.matchAll(re)){
         parent.append(document.createTextNode(value.slice(previous,m.index)));

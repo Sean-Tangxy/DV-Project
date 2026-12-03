@@ -218,6 +218,7 @@
     const record=dataset==='sts2'?root.REVIEW_DIALOGUES[shown.key]:null;
     const reply=record?.reply||shown.events.filter(e=>e.type==='agentMessage').map(e=>VerificationModel.text(e.output)||e.summary).filter(Boolean).join('\n\n');
     gridObserver.disconnect();
+    const savedSections=TurnContent.capture(host,shown.key);
     const openSections=new Set(host.dataset.shown===shown.key?
       [...host.querySelectorAll('.turn-disclosure[open]')].map(section=>section.id):[]);
     host.dataset.shown=shown.key;
@@ -225,7 +226,7 @@
     const prompt=record?.prompt||promptOf(shown);
     const answer=(reply&&record&&!record.explicitFinal?'最后一条可见回复\n':'')+(reply||'未记录回复正文');
     for(const [id,label,content] of [['turn-prompt','用户提问',prompt],['turn-reply','Agent 回答',answer]]){
-      html+='<details class="turn-disclosure" id="'+id+'"'+(openSections.has(id)?' open':'')+'><summary>'+label+'</summary><p>'+E(content)+'</p></details>';
+      html+='<details class="turn-disclosure" id="'+id+'"'+(openSections.has(id)?' open':'')+'><summary>'+label+'</summary></details>';
     }
     {
       const runs=turn.runs;
@@ -245,6 +246,7 @@
       }else html+='<p>本轮未定位到对应运行。</p>';
     }
     host.innerHTML=html;
+    TurnContent.mount(host,[['turn-prompt','用户提问',prompt],['turn-reply','Agent 回答',answer]],savedSections);
     const grid=host.querySelector('.cycle-grid');
     if(grid){fitCycles(grid);gridObserver.observe(grid);}
     $('previous-dialogue').onclick=()=>{if(previous)selectTurn(previous.key);};
