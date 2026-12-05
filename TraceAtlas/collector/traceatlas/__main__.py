@@ -58,6 +58,13 @@ def parser():
     s.add_argument("--port",type=int,default=8765)
     s.add_argument("--enable-interactions",action="store_true")
     s.add_argument("--model")
+    s=command("ui")
+    s.add_argument("--frontend",type=Path,required=True)
+    s.add_argument("--catalog",type=Path,default=Path.home()/".traceatlas"/"projects.json")
+    s.add_argument("--codex-home",type=Path)
+    s.add_argument("--connect",type=Path)
+    s.add_argument("--port",type=int,default=8765)
+    s.add_argument("--open",action="store_true",dest="open_browser")
     for name in ("atlas","export"):
         s=command(name)
         for flag in ("turn-id","session-id","run-id","claim-id","from-time","to-time","as-of"):
@@ -77,11 +84,30 @@ def parser():
     s.add_argument("--output",type=Path,required=True)
     s=command("import")
     s.add_argument("bundle",type=Path)
+    command("hook")
     return p
 
 
 def main(arglist=None):
     a=parser().parse_args(arglist)
+    if a.command=="hook":
+        from .hooks import handle_hook_stdin
+
+        proj = Path(a.project).resolve() if a.project != "." else None
+        st = Path(a.state).resolve() if a.state else None
+        return handle_hook_stdin(proj, st)
+    if a.command=="ui":
+        from .ui_server import serve_ui
+
+        serve_ui(
+            a.frontend,
+            a.catalog,
+            a.port,
+            open_browser=a.open_browser,
+            codex_home=a.codex_home,
+            initial_project=a.connect,
+        )
+        return 0
     root=Path(a.project).resolve()
     state=Path(a.state) if a.state else root/".traceatlas"
     if a.command=="import":
@@ -97,7 +123,7 @@ def main(arglist=None):
             return run_pytest(store,a.args[1:] if a.args[:1]==["--"] else a.args,python=a.python,timeout=a.timeout)
         if c in ("codex","interact","feedback","write"):
             from .codex_client import run_codex,submit_interaction,record_feedback,controlled_write
-            context=json.loads(a.context_file.read_text()) if getattr(a,"context_file",None) else {}
+            context=json.loads(a.context_file.read_text(encoding="utf-8-sig")) if getattr(a,"context_file",None) else {}
             if c=="codex":
                 return run_codex(store,a.prompt,timeout=a.timeout,model=a.model)
             if c=="interact":
@@ -167,7 +193,7 @@ def main(arglist=None):
                     result=dict(atlas=result,events=events,versions=versions,edits=edits)
                 with a.output.open("x",encoding="utf-8") as out:
                     if html:
-                        template=Path(__file__).with_name("preview.html").read_text()
+                        template=Path(__file__).with_name("preview.html").read_text(encoding="utf-8")
                         # JSON inside a script element must not contain a literal HTML end tag.
                         embedded=json.dumps(result,ensure_ascii=False).replace("<",r"\u003c")
                         pos=template.index("<script>")
@@ -185,3 +211,4 @@ if __name__=="__main__":
     except (ValueError,KeyError,OSError,RuntimeError) as err:
         print(f"traceatlas: {err}",file=sys.stderr)
         sys.exit(2)
+

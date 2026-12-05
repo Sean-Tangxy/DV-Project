@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "traceatlas-collector"
-version = "0.1.0"
+version = "0.1.1"
 requires-python = ">=3.10"
 description = "Local, replayable evidence for agent edits and pytest executions"
 
@@ -14,6 +14,9 @@ test = ["pytest>=7,<10", "coverage>=7,<8"]
 [project.scripts]
 traceatlas = "traceatlas.__main__:main"
 
+[project.entry-points.pytest11]
+traceatlas_autoload = "traceatlas.pytest_autoload"
+
 [tool.setuptools]
 packages = ["traceatlas"]
 
@@ -22,3 +25,4 @@ traceatlas = ["preview.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+

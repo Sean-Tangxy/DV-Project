@@ -1,3 +1,4 @@
+
 (function(root){
   'use strict';
   const tierNames=['输出定位','源码推断','版本候选'];
@@ -10,12 +11,12 @@
     if(raw){
       for(const [id,r] of Object.entries(raw.runs)){
         if(!sessions.has(r[0]))continue;
-        const entries=r[2].map(([index,tier])=>{
+        const entries=r[2].map(([index,tier,explicitResult])=>{
           const c=raw.catalog[index],identity=c[0],file=identity.split('::')[0],key=identity+'|'+(c[3]??'');
-          const item={key,identity,file,level:Number.isInteger(c[1])?c[1]:null,targets:c[2]??{},version:c[3]??null,tier,basis:tierIndex(tier),result:result(tier),index};
+          const item={key,identity,file,level:Number.isInteger(c[1])?c[1]:null,targets:c[2]??{},version:c[3]??null,tier,basis:tierIndex(tier),result:explicitResult??result(tier),index};
           items.set(key,item);return item;
         });
-        runs.push({id,turn:r[0],session:sessions.get(r[0]),start:r[1],at:r[4]??r[1],time:Date.parse(r[4]??r[1]),missing:r[3]??0,reported:r[5],items:entries,unit:'instance',event:null});
+        runs.push({id,turn:r[0],session:sessions.get(r[0]),start:r[1],at:r[4]??r[1],time:Date.parse(r[4]??r[1]),missing:r[3]??0,reported:r[5],items:entries,unit:'instance',event:r[6]??null});
       }
       const known=new Set(runs.map(r=>r.id));
       raw.claims.forEach((c,i)=>{
@@ -88,3 +89,4 @@
   }
   root.ReviewData={build,scoped,inRange,matchesFile,matches,aggregate,mapStats,sets,tierNames};
 })(globalThis);
+

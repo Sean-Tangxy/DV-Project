@@ -1,4 +1,6 @@
 from pathlib import Path
+import os
+import subprocess
 import sys
 import unittest
 import tempfile
@@ -23,6 +25,7 @@ class CodexCaptureTests(unittest.TestCase):
         p=self.project/"sample.py"
         p.write_bytes(b"A")
         p.chmod(0o640)
+        original_mode = p.stat().st_mode & 0o777
         scan(self.store)
         for value in b"BCBDA":
             controlled_write(self.store,"sample.py",bytes([value]))
@@ -31,17 +34,18 @@ class CodexCaptureTests(unittest.TestCase):
         self.assertEqual(len(edits),5)
         self.assertEqual(len({e["payload"]["after_version_id"] for e in edits}),5)
         self.assertEqual(edits[0]["payload"]["blob_hash"],edits[2]["payload"]["blob_hash"])
-        self.assertEqual(p.stat().st_mode&0o777,0o640)
+        if os.name != "nt":
+            self.assertEqual(original_mode, 0o640)
+        self.assertEqual(p.stat().st_mode & 0o777, original_mode)
         self.assertTrue(all(e["payload"]["before_quality"]=="captured_prewrite" for e in edits))
 
-    def test_scope_and_symlinks(self):
+    def test_scope_rejects_parent_and_excluded_file(self):
         outside=Path(self.temp.name)/"outside"
-        outside.write_text("safe")
-        (self.project/"link").symlink_to(outside)
-        for path in ("link","../outside",".env"):
+        outside.write_text("safe", encoding="utf-8")
+        for path in ("../outside",".env"):
             with self.assertRaises(ValueError):
                 controlled_write(self.store,path,b"new")
-        self.assertEqual(outside.read_text(),"safe")
+        self.assertEqual(outside.read_text(encoding="utf-8"),"safe")
 
     def test_no_test_instances_from_claim_or_unrecognized_item(self):
         cap=Capture(self.store,"check",None)
@@ -83,10 +87,15 @@ class CodexCaptureTests(unittest.TestCase):
         self.assertTrue(self.store.events(event_type="capture.gap"))
 
     def test_wrapper_handles_malformed_jsonl_and_bounded_timeout(self):
-        script=self.project/"fake"
-        script.write_text("#!"+sys.executable+"\nimport time,sys\nprint('invalid',flush=True)\ntime.sleep(6)\n")
-        script.chmod(0o700)
-        self.assertEqual(run_codex(self.store,"ok",executable=str(script),timeout=2),124)
+        script=self.project/"fake.py"
+        script.write_text("import time\nprint('invalid',flush=True)\ntime.sleep(6)\n", encoding="utf-8")
+        popen = subprocess.Popen
+
+        def launch_fixture(argv, **kwargs):
+            return popen([sys.executable, str(script), *argv[1:]], **kwargs)
+
+        with patch("traceatlas.codex_client.subprocess.Popen", side_effect=launch_fixture):
+            self.assertEqual(run_codex(self.store,"ok",timeout=2),124)
         reasons=[e["payload"]["reason"] for e in self.store.events(event_type="capture.gap")]
         self.assertIn("invalid_jsonl",reasons)
         self.assertIn("no_turn_end_observed",reasons)

@@ -18,12 +18,12 @@ from .query import atlas
 from .store import Store,encode,publish,uid
 
 
-def status(store):
+def status(store,*,compact=False):
     with store.connection() as db:
         counts=dict(db.execute("SELECT event_type,count(*) FROM events GROUP BY event_type"))
         cursor=db.execute("SELECT coalesce(max(sequence),0) FROM events").fetchone()[0]
         progress=dict(db.execute("SELECT name,sequence FROM projection_checkpoints"))
-        producers=[dict(row) for row in db.execute("SELECT json_extract(raw,'$.source') AS source,max(ingested_at) AS last_commit,count(*) AS events FROM events GROUP BY source")]
+        producers=[] if compact else [dict(row) for row in db.execute("SELECT json_extract(raw,'$.source') AS source,max(ingested_at) AS last_commit,count(*) AS events FROM events GROUP BY source")]
         pending=db.execute("SELECT count(*) FROM pending_file_events").fetchone()[0]
         conflicts=db.execute("SELECT count(*) FROM conflicts").fetchone()[0]
     info=read_info(store)
@@ -301,3 +301,4 @@ def serve(store,port,*,enable_interactions=False,model=None):
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+

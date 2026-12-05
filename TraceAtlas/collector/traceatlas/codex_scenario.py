@@ -15,7 +15,7 @@ from .store import Store, uid
 
 
 def step(plan_file,key):
-    plan=json.loads(Path(plan_file).read_text())
+    plan=json.loads(Path(plan_file).read_text(encoding="utf-8"))
     item=next(x for x in plan["steps"] if x["key"]==key)
     store=Store(plan["project"],plan["state"])
     receipt=store.state/(key+".json")
@@ -48,7 +48,7 @@ def scenario(directory,python,model="gpt-6.2-sol",timeout=160):
     steps=[dict(value=v,key=uuid.uuid4().hex) for v in ["B","C","pytest","B","D","A","pytest"]]
     plan={"project":str(project),"state":str(state),"python":str(python),"steps":steps}
     plan_file=state/"plan.json"
-    plan_file.write_text(json.dumps(plan))
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
     root=Path(__file__).resolve().parent.parent
     (project/"step.py").write_text(f"import sys\nsys.path.insert(0, {str(root)!r})\nfrom traceatlas.codex_scenario import step\nsys.exit(step({str(plan_file)!r},sys.argv[1]))\n")
     scan(store)

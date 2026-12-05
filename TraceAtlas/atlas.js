@@ -1,3 +1,4 @@
+
 (function(root){
   'use strict';
   function sourceLines(diff){
@@ -65,10 +66,12 @@
   function layout(model,edges){
     const grouped=new Map();
     for(const f of model.files.values()){const key=f.atlasGroup??f.group,row=grouped.get(key)??[];row.push(f);grouped.set(key,row);}
+    const cellCache=new Map();
     const groups=[...grouped].sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0])).map(([name,files],i)=>{
       files.sort((a,b)=>a.path.localeCompare(b.path));
-      const cells=hexCells(files.length,14),radius=Math.max(...cells.map(c=>Math.hypot(c.x,c.y)))+26;
-      return {name,label:files[0].group,side:files[0].side,files,cells,radius,index:i,x:380+Math.cos(i*2.39996)*180,y:320+Math.sin(i*2.39996)*180};
+      if(!cellCache.has(files.length))cellCache.set(files.length,hexCells(files.length,14));
+      const cells=cellCache.get(files.length),radius=Math.max(...cells.map(c=>Math.hypot(c.x,c.y)))+26;
+      return {name,label:files[0].group,side:files[0].side,files,cells,radius,index:i,x:0,y:0};
     });
     const byGroup=new Map(groups.map(g=>[g.name,g])),groupEdges=new Map();
     for(const e of edges){
@@ -79,34 +82,9 @@
       if(!groupEdges.has(key))groupEdges.set(key,{id:'island-'+groupEdges.size,source:pair[0],target:pair[1],edges:[]});
       groupEdges.get(key).edges.push(e);
     }
-    const connected=new Set([...groupEdges.values()].flatMap(e=>[e.source,e.target]));
-    for(let iter=0;iter<420;iter++){
-      const delta=groups.map(()=>({x:0,y:0}));
-      for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++){
-        const a=groups[i],b=groups[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||.1,min=a.radius+b.radius+27;
-        const push=d<min?(min-d)*.22:900/(d*d);
-        delta[i].x-=dx/d*push;delta[i].y-=dy/d*push;delta[j].x+=dx/d*push;delta[j].y+=dy/d*push;
-      }
-      for(const e of groupEdges.values()){
-        const a=byGroup.get(e.source),b=byGroup.get(e.target),dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
-        const desired=a.radius+b.radius+35+100/(1+e.edges.length),pull=(d-desired)*.035;
-        delta[a.index].x+=dx/d*pull;delta[a.index].y+=dy/d*pull;delta[b.index].x-=dx/d*pull;delta[b.index].y-=dy/d*pull;
-      }
-      for(const g of groups){
-        const dx=g.x-380,dy=g.y-320,d=Math.hypot(dx,dy)||1;
-        const desired=connected.has(g.name)?110:290;
-        delta[g.index].x+=dx/d*(desired-d)*.008;
-        delta[g.index].y+=dy/d*(desired-d)*.008;
-        g.x+=Math.max(-12,Math.min(12,delta[g.index].x));g.y+=Math.max(-12,Math.min(12,delta[g.index].y));
-      }
-    }
-    // Final collision pass retains reference-driven placement while separating islands.
-    for(let k=0;k<100;k++)for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++){
-      const a=groups[i],b=groups[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1,min=a.radius+b.radius+15;
-      if(d<min){const p=(min-d)*.52;a.x-=dx/d*p;a.y-=dy/d*p;b.x+=dx/d*p;b.y+=dy/d*p;}
-    }
     // Pack each role in its own region; positions stay fixed during time playback.
-    if(groups.some(g=>g.side==='test')){
+    if(!groups.length)return {groups:[],byGroup,groupEdges:[],positions:new Map(),box:[0,0,640,360]};
+    if(groups.length){
       const test=groups.filter(g=>g.side==='test'),product=groups.filter(g=>g.side!=='test');
       const pack=(items,left)=>{
         const target=Math.max(280,Math.sqrt(items.reduce((n,g)=>n+(g.radius*2+24)**2,0))*1.2);
@@ -116,9 +94,8 @@
         }
         return right;
       };
-      const boundary=pack(test,20);pack(product,boundary+100);
+      const boundary=pack(test,20);pack(product,test.length?boundary+100:20);
     }
-    if(!groups.length)return {groups:[],byGroup:new Map(),groupEdges:[],positions:new Map(),box:[0,0,700,400]};
     const minX=Math.min(...groups.map(g=>g.x-g.radius))-35,maxX=Math.max(...groups.map(g=>g.x+g.radius))+35;
     const minY=Math.min(...groups.map(g=>g.y-g.radius))-35,maxY=Math.max(...groups.map(g=>g.y+g.radius))+35;
     const positions=new Map();

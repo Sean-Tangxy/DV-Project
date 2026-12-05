@@ -1,3 +1,4 @@
+
 (function (root) {
   'use strict';
   const kinds = {
@@ -194,7 +195,7 @@
     const events = data.events.map((e,i) => ({...e, index:i, files: Array.isArray(e.files) ? e.files : [], checks: []}));
     const byId = new Map(), checks = [], subjects = new Map(), files = new Map();
     for(const [path,side] of Object.entries(data.mapFiles??{}))files.set(path.toLowerCase(),{
-      path,side,group:path.slice(0,path.lastIndexOf('/'))||'项目根目录',events:new Map(),checks:new Set(),signals:[]
+      path,side,group:folder(path),events:new Map(),checks:new Set(),signals:[]
     });
     function addFile(p, e, role, run) {
       if (!p) return;
@@ -278,3 +279,4 @@
   }
   root.VerificationModel = {kinds, states, fileRoles, build, compare, text, parseEvent};
 })(globalThis);
+

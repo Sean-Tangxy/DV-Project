@@ -1,3 +1,4 @@
+
 (function(root){
   'use strict';
   const slope=.76,vertical=Math.sqrt(1-slope*slope);
@@ -166,3 +167,4 @@
 
   root.Map3D={slope,vertical,maxHeight,project,columnFaces,scene,pick,create};
 })(globalThis);
+

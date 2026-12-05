@@ -2,7 +2,7 @@
 import datetime
 import dis
 import types
-from unittest.mock import Mock
+from unittest.mock import Mock, NonCallableMock
 import hashlib
 import json
 import os
@@ -15,7 +15,8 @@ from collections import Counter, defaultdict
 
 import pytest
 
-from .depth import classify
+from .depth import classify, classify_test_ast
+from .files import decode, settings
 from .pytest_static import StaticIndex
 from .store import Store
 
@@ -54,23 +55,54 @@ def classify_outcome(reports):
 class LoadedSources:
     """Match actual CPython compiler input to module execution in supported loaders."""
 
-    def __init__(self, project, rows):
-        self.paths = {str(project / r["path"]): r for r in rows}
+    def __init__(self, project, rows, on_signal=None, allow_disk_fallback=False, ignore_state_dir=None):
+        self.paths = {}
+        self.norm_to_canon = {}
+        for r in rows:
+            canon = str((project / r["path"]).resolve())
+            norm = os.path.normcase(canon)
+            self.paths[canon] = r
+            self.norm_to_canon[norm] = canon
         self.pending = {}
         self.loads = defaultdict(set)
         self.enabled = True
+        self.on_signal = on_signal
+        self.allow_disk_fallback = allow_disk_fallback
+        self.ignore_state_norm = os.path.normcase(str(Path(ignore_state_dir).resolve())) if ignore_state_dir else None
         for module in tuple(sys.modules.values()):
             path = vars(module).get("__file__") if isinstance(module, types.ModuleType) else None
-            if isinstance(path, str) and path in self.paths:
-                self.loads[path].add(None)
+            canon = self._canon(path)
+            if canon:
+                self.loads[canon].add(None)
         sys.addaudithook(self.observe)
+
+    def _canon(self, filename):
+        if not isinstance(filename, str) or not filename:
+            return None
+        if filename in self.paths:
+            return filename
+        try:
+            norm = os.path.normcase(str(Path(filename).resolve()))
+        except OSError:
+            norm = os.path.normcase(filename)
+        return self.norm_to_canon.get(norm)
 
     def observe(self, event, args):
         if not self.enabled:
             return
+        if self.on_signal:
+            if event == "sqlite3.connect":
+                db_arg = str(args[0]) if args else ""
+                if not (self.ignore_state_norm and self.ignore_state_norm in os.path.normcase(db_arg)):
+                    self.on_signal("sqlite_used")
+            elif event == "subprocess.Popen":
+                self.on_signal("subprocess_used")
+            elif event in ("socket.connect", "socket.bind"):
+                self.on_signal("socket_used")
         if event == "compile":
             source, filename = args
-            if not isinstance(source, bytes) or filename not in self.paths:
+            canon = self._canon(filename)
+            if not isinstance(source, bytes) or not canon:
                 return
             frame = sys._getframe(1)
             source_loader = False
@@ -84,33 +116,78 @@ class LoadedSources:
                 if recognised and name in ("source_to_code", "_rewrite_test"):
                     source_loader = True
                 if source_loader and recognised and name == "exec_module":
-                    self.pending[threading.get_ident(), id(frame), filename] = hashlib.sha256(source).hexdigest()
+                    self.pending[threading.get_ident(), id(frame), canon] = hashlib.sha256(source).hexdigest()
                     break
                 frame = frame.f_back
         elif event == "exec":
             code, = args
-            path = code.co_filename
-            if path in self.paths and code.co_name == "<module>":
+            canon = self._canon(code.co_filename)
+            if canon and code.co_name == "<module>":
                 frame = sys._getframe(1)
                 digest = None
                 for _ in range(5):
                     if not frame:
                         break
                     if frame.f_code.co_name == "exec_module":
-                        digest = self.pending.pop((threading.get_ident(), id(frame), path), None)
+                        digest = self.pending.pop((threading.get_ident(), id(frame), canon), None)
                         break
                     frame = frame.f_back
-                self.loads[path].add(digest)
+                self.loads[canon].add(digest)
 
     def evidence(self, filename):
-        row = self.paths.get(filename)
-        observed = self.loads.get(filename, set())
+        canon = self._canon(filename)
+        row = self.paths.get(canon) if canon else None
+        observed = self.loads.get(canon, set()) if canon else set()
         if row and observed == {row["blob_hash"]}:
             return {"path": row["path"], "file_id": row["file_id"], "version_id": row["version_id"],
                     "loaded_hash": row["blob_hash"], "version_status": "compiler_input"}
+        if row and self.allow_disk_fallback and not (observed - {None, row["blob_hash"]}):
+            try:
+                if hashlib.sha256(Path(canon).read_bytes()).hexdigest() == row["blob_hash"]:
+                    return {"path": row["path"], "file_id": row["file_id"], "version_id": row["version_id"],
+                            "loaded_hash": row["blob_hash"], "version_status": "disk_verified"}
+            except OSError:
+                pass
         return {"path": row["path"] if row else None, "file_id": row["file_id"] if row else None,
                 "version_id": None, "version_status": "unproven",
                 "observed_hashes": sorted(h for h in observed if h)}
+
+
+class StdlibCoverageTracer:
+    """Zero-dependency per-context line tracer (`sys.settrace`) used when `coverage.py` is absent."""
+
+    def __init__(self, loads: LoadedSources):
+        self.loads = loads
+        self.context = ""
+        self.hits = defaultdict(lambda: defaultdict(set))
+        self.prev_trace = None
+
+    def start(self):
+        self.prev_trace = sys.gettrace()
+        sys.settrace(self._trace_call)
+
+    def stop(self):
+        sys.settrace(self.prev_trace)
+
+    def switch_context(self, ctx: str):
+        self.context = ctx or ""
+
+    def _trace_call(self, frame, event, arg):
+        if event != "call":
+            return None
+        canon = self.loads._canon(frame.f_code.co_filename)
+        if not canon:
+            return None
+        ctx = self.context
+        if ctx:
+            self.hits[ctx][canon].add(frame.f_lineno)
+
+        def _trace_line(f, ev, _a):
+            if ev == "line" and self.context:
+                self.hits[self.context][canon].add(f.f_lineno)
+            return _trace_line
+
+        return _trace_line
 
 
 class Plugin:
@@ -124,8 +201,15 @@ class Plugin:
         self.item_occurrences = Counter()
         self.active = None
         self.coverage = None
+        self.stdlib_tracer = None
+        self.original_start = None
+        self.orig_mock_call = None
         self.thread_seen = False
         self.loads = None
+        self.product_modules = []
+        self.engine_modules = ()
+        self.conftest_text = None
+        self.test_texts = {}
         self.worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
         self.partial = False
         self.disabled = False
@@ -133,16 +217,49 @@ class Plugin:
     def emit(self, name, payload, **fields):
         if self.disabled:
             return None
+        prev_emitting = getattr(self, "_emitting", False)
+        self._emitting = True
         try:
             return self.store.emit(name, payload, source="pytest_plugin", **self.ids, **fields)
         except Exception as exc:
             self.disabled = True
             print("TraceAtlas probe disabled after storage error: " + str(exc), file=sys.__stderr__)
             return None
+        finally:
+            self._emitting = prev_emitting
 
     def gap(self, reason, scope):
         return self.emit("capture.gap", {"reason": reason, "scope": scope},
                          provenance={"kind": "observed", "completeness": "partial", "evidence_ids": []})
+
+    def _install_thread_and_mock_hooks(self):
+        if self.original_start is None:
+            self.original_start = threading.Thread.start
+
+            def observed_thread_start(thread, *args, **kwargs):
+                self.thread_seen = True
+                return self.original_start(thread, *args, **kwargs)
+
+            threading.Thread.start = observed_thread_start
+
+        if self.orig_mock_call is None:
+            orig_call = Mock._mock_call
+            self.orig_mock_call = orig_call
+            plugin_self = self
+
+            def observed_mock_call(mock_self, *args, **kwargs):
+                plugin_self._record_signal("mocks_used")
+                return orig_call(mock_self, *args, **kwargs)
+
+            Mock._mock_call = observed_mock_call
+
+    def _restore_thread_and_mock_hooks(self):
+        if self.original_start is not None:
+            threading.Thread.start = self.original_start
+            self.original_start = None
+        if self.orig_mock_call is not None:
+            Mock._mock_call = self.orig_mock_call
+            self.orig_mock_call = None
 
     def pytest_sessionstart(self, session):
         from .files import scan
@@ -153,8 +270,29 @@ class Plugin:
         else:
             manifests = self.store.events(run_id=self.ids["run_id"], event_type="run.sources")
             rows = manifests[-1]["payload"]["files"] if manifests else []
-        self.loads = LoadedSources(self.store.project, rows)
+        self.loads = LoadedSources(
+            self.store.project,
+            rows,
+            on_signal=self._record_signal,
+            allow_disk_fallback=self.direct,
+            ignore_state_dir=self.store.state,
+        )
         self.static = StaticIndex(self.store, rows)
+        self.engine_modules = tuple(settings(self.store).get("engine_modules") or ())
+        self.product_modules = []
+        for r in rows:
+            rel_p = r["path"].replace("\\", "/")
+            fname = rel_p.rsplit("/", 1)[-1].lower()
+            is_test = fname == "conftest.py" or fname.startswith("test_") or fname.endswith("_test.py") or "/tests/" in ("/" + rel_p)
+            if fname == "conftest.py" and self.conftest_text is None:
+                try:
+                    self.conftest_text, _ = decode(self.store.read_blob(r["blob_hash"]))
+                except Exception:
+                    pass
+            elif not is_test and rel_p.endswith(".py"):
+                self.product_modules.append(rel_p[:-3].replace("/", "."))
+
+        self._install_thread_and_mock_hooks()
         pm = self.config.pluginmanager
         packages = {d.project_name: d.version for _, d in pm.list_plugin_distinfo()}
         self.emit("pytest.session", {"stage": "start", "pid": os.getpid(), "python": sys.version,
@@ -163,31 +301,36 @@ class Plugin:
         self.partial = bool(self.worker != "main" or getattr(self.config.option, "numprocesses", 0))
         if self.partial:
             self.gap("xdist enabled; coverage attribution and worker restarts are outside this probe", "parallel coverage and cross-worker retries")
-        try:
-            import coverage
-        except ImportError:
-            self.gap("coverage.py unavailable", "per-instance line and branch coverage")
-            return
-        if self.partial or coverage.Coverage.current() or getattr(self.config.option, "cov_source", None):
-            self.gap("another coverage controller or unsupported scheduling mode", "per-instance line and branch coverage")
             return
         if os.environ.get("TRACEATLAS_COVERAGE") == "0":
             self.gap("coverage disabled by configuration", "per-instance line and branch coverage")
             return
-        # Record only files in the run manifest. New files need a subsequent run.
         if not self.loads.paths:
             self.gap("empty source manifest", "per-instance coverage")
             return
+
+        try:
+            import coverage
+        except ImportError:
+            self.stdlib_tracer = StdlibCoverageTracer(self.loads)
+            self.stdlib_tracer.start()
+            self.emit("environment.observed", {"kind": "coverage_config", "coverage": "stdlib_settrace",
+                                              "branches": False, "contexts": "execution_id|phase",
+                                              "scope": "current process, manifest files"})
+            return
+
+        if coverage.Coverage.current() or getattr(self.config.option, "cov_source", None):
+            self.gap("another coverage controller or unsupported scheduling mode", "per-instance line and branch coverage")
+            return
         self.coverage = coverage.Coverage(data_file=None, branch=True, config_file=False,
                                           include=list(self.loads.paths))
+        # Python 3.14 can default to sysmon, which can lose repeated hits across
+        # manually switched contexts. Use the tracing cores that support them.
+        try:
+            self.coverage.set_option("run:core", "ctrace")
+        except coverage.exceptions.ConfigError:
+            self.coverage.set_option("run:timid", True)
         self.coverage.start()
-        self.original_start = threading.Thread.start
-
-        def observed_thread_start(thread, *args, **kwargs):
-            self.thread_seen = True
-            return self.original_start(thread, *args, **kwargs)
-
-        threading.Thread.start = observed_thread_start
         self.emit("environment.observed", {"kind": "coverage_config", "coverage": coverage.__version__,
                                           "branches": True, "contexts": "execution_id|phase",
                                           "scope": "current process, manifest files"})
@@ -240,26 +383,82 @@ class Plugin:
         if report.failed and self.worker in ("main", "gw0"):
             self.emit("pytest.collection_error", {"nodeid": report.nodeid, "error": clipped(report.longrepr)})
 
+    def _record_signal(self, signal_name):
+        if getattr(self, "_emitting", False):
+            return
+        if self.active and self.active.get("phase") in ("setup", "call"):
+            self.active["signals"].add(signal_name)
+
     def start_execution(self, item):
         eid = new_id("exec")
         self.attempts[item.nodeid] += 1
+        fixtures = set(getattr(item, "fixturenames", ()))
+        signals = set()
+        if fixtures & {"monkeypatch", "mocker", "respx_mock", "httpx_mock", "requests_mock"}:
+            signals.add("mocks_used")
+        if fixtures & {"page", "browser", "context", "selenium", "qtbot"}:
+            signals.add("ui_used")
         self.active = {"id": eid, "reports": {}, "phase_ids": [], "evidence": [], "phase": None,
-                       "entered_call": False, "item": item}
+                       "entered_call": False, "item": item, "signals": signals}
         attempt = getattr(item, "execution_count", None) or self.attempts[item.nodeid]
         self.emit("execution.started", {**self.item_data(item), "attempt": attempt, "worker_id": self.worker,
                                        "grouping": "worker_setup" if self.partial else "single_process_setup"},
                   execution_id=eid)
 
+    def _load_test_source(self, item, meta):
+        path_key = str(Path(item.path).resolve())
+        if path_key not in self.test_texts:
+            txt = None
+            canon = self.loads._canon(path_key) if self.loads else None
+            row = self.loads.paths.get(canon) if canon else None
+            if row and row.get("blob_hash"):
+                try:
+                    txt, _ = decode(self.store.read_blob(row["blob_hash"]))
+                except Exception:
+                    txt = None
+            if txt is None:
+                try:
+                    txt = Path(path_key).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    txt = ""
+            self.test_texts[path_key] = txt
+        return self.test_texts[path_key]
+
     def finish_execution(self, *, interrupted=False):
         active = self.active
         self.active = None
+        probe_ev = None
+        if active.get("signals"):
+            probe_ev = self.emit("environment.observed", {"kind": "runtime_probe", "verified": False,
+                                 "signals": sorted(active["signals"])}, execution_id=active["id"])
+        meta = self.item_data(active["item"])
         value = "interrupted" if interrupted else classify_outcome(active["reports"])
-        self.emit("execution.ended", {**self.item_data(active["item"]), "outcome": value,
+        self.emit("execution.ended", {**meta, "outcome": value,
                   "entered_call": active["entered_call"], "reported_phases": list(active["reports"])},
                   execution_id=active["id"], provenance={"kind": "derived",
                   "completeness": "partial" if value in ("unknown", "interrupted") else "complete",
                   "evidence_ids": active["phase_ids"]})
         depth = classify(active["evidence"])
+        if depth["depth"] == "unknown":
+            test_txt = self._load_test_source(active["item"], meta)
+            rt_signals = {sig: True for sig in active.get("signals", ())}
+            ast_res = classify_test_ast(
+                test_txt,
+                nodeid=meta["nodeid"],
+                product_modules=self.product_modules,
+                engine_modules=self.engine_modules,
+                conftest_text=self.conftest_text,
+                runtime_signals=rt_signals,
+            )
+            ev_ids = list(active["phase_ids"])
+            if probe_ev:
+                ev_ids.append(probe_ev["event_id"])
+            depth = {
+                "depth": ast_res["depth"],
+                "reason": ast_res["reason"],
+                "rule_version": ast_res["rule_version"],
+                "evidence_ids": ev_ids,
+            }
         self.emit("depth.classified", depth, execution_id=active["id"], provenance={
                   "kind": "derived", "completeness": "partial" if depth["depth"] == "unknown" else "complete",
                   "evidence_ids": depth["evidence_ids"]})
@@ -273,8 +472,11 @@ class Plugin:
     def set_phase(self, phase):
         if self.active:
             self.active["phase"] = phase
+            ctx = self.active["id"] + "|" + phase if phase else ""
             if self.coverage:
-                self.coverage.switch_context(self.active["id"] + "|" + phase if phase else "")
+                self.coverage.switch_context(ctx)
+            elif self.stdlib_tracer:
+                self.stdlib_tracer.switch_context(ctx)
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_setup(self, item):
@@ -348,7 +550,6 @@ class Plugin:
 
     def report_coverage(self):
         self.coverage.stop()
-        threading.Thread.start = self.original_start
         data = self.coverage.get_data()
         if self.thread_seen:
             self.gap("thread started during run; contexts may cross instance boundaries", "all per-instance coverage")
@@ -356,10 +557,11 @@ class Plugin:
             data.set_query_contexts(["^" + re.escape(context) + "$"])
             eid, _, phase = context.partition("|")
             for filename in sorted(data.measured_files()):
+                canon = self.loads._canon(filename)
                 lines = sorted(data.lines(filename) or [])
-                if not lines or filename not in self.loads.paths:
+                if not lines or not canon:
                     continue
-                payload = {**self.loads.evidence(filename), "phase": phase or None, "lines": lines,
+                payload = {**self.loads.evidence(canon), "phase": phase or None, "lines": lines,
                            "arcs": sorted(data.arcs(filename) or []), "relation_type": "dynamic_coverage"}
                 payload["symbols"] = self.symbol_hits(payload, lines)
                 if eid and phase and not self.thread_seen:
@@ -367,9 +569,33 @@ class Plugin:
                 else:
                     self.emit("coverage.unassigned", payload)
 
+    def report_stdlib_coverage(self):
+        self.stdlib_tracer.stop()
+        if self.thread_seen:
+            self.gap("thread started during run; contexts may cross instance boundaries", "all per-instance coverage")
+        for context in sorted(self.stdlib_tracer.hits):
+            eid, _, phase = context.partition("|")
+            by_file = self.stdlib_tracer.hits[context]
+            for canon in sorted(by_file):
+                lines = sorted(by_file[canon])
+                if not lines or canon not in self.loads.paths:
+                    continue
+                payload = {**self.loads.evidence(canon), "phase": phase or None, "lines": lines,
+                           "arcs": [], "relation_type": "dynamic_coverage"}
+                payload["symbols"] = self.symbol_hits(payload, lines)
+                if eid and phase and not self.thread_seen:
+                    self.emit("coverage.recorded", payload, execution_id=eid)
+                else:
+                    self.emit("coverage.unassigned", payload)
+
     def pytest_sessionfinish(self, session, exitstatus):
-        if self.coverage:
-            self.report_coverage()
+        try:
+            if self.coverage:
+                self.report_coverage()
+            elif self.stdlib_tracer:
+                self.report_stdlib_coverage()
+        finally:
+            self._restore_thread_and_mock_hooks()
         if self.loads:
             self.loads.enabled = False
             for filename in sorted(self.loads.loads):
@@ -381,12 +607,14 @@ class Plugin:
 
 
 def pytest_configure(config):
+    if config.pluginmanager.hasplugin("traceatlas-probe"):
+        return
     project, state = os.environ.get("TRACEATLAS_PROJECT"), os.environ.get("TRACEATLAS_STATE")
     if not project or not state:
         return
     ids = json.loads(os.environ.get("TRACEATLAS_IDS", "{}"))
-    parent_pid = os.environ.get("TRACEATLAS_LAUNCH_PARENT_PID")
-    if parent_pid and str(os.getppid()) != parent_pid and not hasattr(config, "workerinput"):
+    root_pid = os.environ.get("TRACEATLAS_PYTEST_ROOT_PID")
+    if root_pid and str(os.getpid()) != root_pid and not hasattr(config, "workerinput"):
         ids = {}
     direct = not ids.get("run_id")
     if direct:
@@ -397,9 +625,10 @@ def pytest_configure(config):
 # These bytecodes can only use the supplied primitive arguments and constants.
 # Restrict exact input types to avoid overloaded user operations. Unrecognised
 # bytecode or values still run the test, with no claim about its depth.
-PURE_OPS = {"RESUME", "LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_CONST", "COMPARE_OP", "BINARY_OP",
+PURE_OPS = {"RESUME", "LOAD_FAST", "LOAD_FAST_BORROW", "LOAD_CONST", "LOAD_SMALL_INT",
+            "COMPARE_OP", "BINARY_OP", "BINARY_ADD", "BINARY_SUBTRACT", "BINARY_MULTIPLY",
             "POP_JUMP_FORWARD_IF_FALSE", "POP_JUMP_IF_FALSE", "POP_JUMP_FORWARD_IF_TRUE",
-            "POP_JUMP_IF_TRUE", "RETURN_VALUE", "RETURN_CONST", "UNARY_NEGATIVE", "NOP"}
+            "POP_JUMP_IF_TRUE", "RETURN_VALUE", "RETURN_CONST", "UNARY_NEGATIVE", "NOP", "NOT_TAKEN"}
 PRIMITIVES = {int, bool, float, str, type(None)}
 
 

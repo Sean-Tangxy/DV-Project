@@ -19,7 +19,12 @@ from .store import uid
 
 MAX_LINE = 1 << 20
 MAX_STDERR = 65536
-CLAIM = re.compile(r"\b([0-9]+)\s+(?:tests?\s+)?passed\b|(?:通过(?:了)?\s*)([0-9]+)\s*(?:个|项|条)(?:测试|用例)|([0-9]+)\s*(?:个|项|条)(?:测试|用例)\s*(?:全部)?通过",re.I)
+CLAIM = re.compile(
+    r"\b([0-9]+)\s+(?:tests?|cases?|items?|specs?)?\s*passed\b"
+    r"|(?:通过(?:了)?|共通过)\s*([0-9]+)\s*(?:个|项|条)?\s*(?:自动化)?(?:测试|用例|检查)"
+    r"|([0-9]+)\s*(?:个|项|条)\s*(?:自动化)?(?:测试|用例|检查)\s*(?:均已|全部|都|均)?通过",
+    re.I,
+)
 SECRET = re.compile(r"(?i)(Bearer\s+)[^\s]+|\bsk-(?:proj-)?[a-zA-Z0-9_-]{12,}|\b([\w-]*(?:api[_-]?key|access[_-]?token|password|secret))([=:]\s*)[^\s,]+")
 CONTEXT_KEYS = {"project_id","island_id","file_id","version_id","symbol_id","execution_id","run_id","time_range","evidence_ids","path"}
 
@@ -59,6 +64,7 @@ def extract_claims(store, message):
         provenance = {"kind":kind,"completeness":"partial","evidence_ids":[message["event_id"]]}
         # Extraction is performed on first observation, with the source ID retained for replay.
         output.append(store.emit("claim.extracted",claim,source="claim_extractor",
+                                 timestamp=message.get("timestamp"),
                                  provenance=provenance,session_id=message.get("session_id"),
                                  turn_id=message.get("turn_id")))
     return output
@@ -71,7 +77,8 @@ def record_feedback(store, steps, result, context):
                       "result":scrub(result),"context":checked_context(context)}, source="manual_entry")
 
 
-def submit_interaction(store, prompt, context, *, interaction_id=None, timeout=180, executable="codex", model=None):
+def submit_interaction(store, prompt, context, *, interaction_id=None, timeout=180, executable="codex",
+                       model=None, persistent=False, session_id=None):
     context = checked_context(context)
     if not prompt.strip() or timeout<=0:
         raise ValueError("A non-empty prompt and a positive timeout are required")
@@ -88,7 +95,9 @@ def submit_interaction(store, prompt, context, *, interaction_id=None, timeout=1
     request = prompt + "\n\nSelected TraceAtlas context (JSON):\n" + json.dumps(context,ensure_ascii=False)
     from .codex_server import run_app_server
     try:
-        status, _, _, answer, _, _ = run_app_server(store,request,iid,timeout=timeout,executable=executable,model=model)
+        status, _, _, answer, _, _ = run_app_server(
+            store, request, iid, timeout=timeout, executable=executable, model=model,
+            persistent=persistent, session_id=session_id)
     except OSError as error:
         store.emit("interaction.resolved",{"interaction_id":iid,"status":"failed","error":str(error)},
                    source="interaction_cli")

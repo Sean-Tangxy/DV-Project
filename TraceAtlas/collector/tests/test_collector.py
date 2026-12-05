@@ -44,20 +44,22 @@ def test_version_lifecycle(store):
     assert details(store,["versions",first["version_id"]])["text"]=="N=1\r\n"
 
 
-def test_policy_and_missing(store,tmp_path):
+def test_policy_and_missing(store,tmp_path,directory_redirect):
     (store.project/"secret.txt").write_text("example")
-    out=tmp_path/"outside"
+    outside=tmp_path/"outside"
+    outside.mkdir()
+    out=outside/"example.txt"
     out.write_text("outside")
-    (store.project/"link").symlink_to(out)
+    directory_redirect(store.project/"link", outside)
     (store.project/"big").write_bytes(b"x"*120)
     (store.state/"capture.json").write_text('{"max_bytes":100}')
     scan(store)
     assert not store.events(event_type="file.observed")
     assert store.events(event_type="capture.gap")
     with pytest.raises(ValueError):
-        controlled_write(store,"../outside",b"unexpected")
+        controlled_write(store,"../outside/example.txt",b"unexpected")
     with pytest.raises(ValueError):
-        controlled_write(store,"link",b"unexpected")
+        controlled_write(store,"link/example.txt",b"unexpected")
     assert out.read_text()=="outside"
     assert not store.events(event_type="file.modified")
 
@@ -120,3 +122,4 @@ def test_source_isolation(store):
     store.emit("depth.classified",{"depth":"D4","reason":"fixture","rule_version":"test"},run_id="only_live",execution_id="live",
                provenance={"kind":"historical","completeness":"complete","evidence_ids":[]})
     assert atlas(store)["stats"]["depths"]=={"unknown":1}
+

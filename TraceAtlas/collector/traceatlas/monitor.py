@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from .files import allowed, gap, scan, walk
+from .files import PollInventory, allowed, gap, scan, walk
 from .store import Store, publish, uid, utcnow
 
 
@@ -88,7 +88,7 @@ class Watcher:
 
 def read_info(store):
     try:
-        return json.loads((store.state/"monitor.json").read_text())
+        return json.loads((store.state/"monitor.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
 
@@ -129,31 +129,47 @@ def worker(store,token,interval):
         for sig in (signal.SIGTERM,signal.SIGINT):
             signal.signal(sig,lambda *_:signal_stop.set())
         watcher=Watcher(store)
+        inventory=PollInventory()
         backend="kqueue" if watcher.queue else "poll"
         info=dict(token=token,pid=os.getpid(),backend=backend,heartbeat=utcnow(),status="starting")
+        request=store.state/("stop-"+token)
+
+        def cancelled():
+            return signal_stop.is_set() or request.exists()
+
         def update(status):
             info.update(status=status,heartbeat=utcnow())
             publish(store.state/"monitor.json",json.dumps(info).encode())
+
+        def progress(done,total):
+            info["baseline_progress"]={"checked":done,"total":total}
+            now=time.monotonic()
+            if now-getattr(watcher,"last_heartbeat",0)>=1 or done==total:
+                update("starting")
+                watcher.last_heartbeat=now
         try:
+            update("starting")
             watcher.refresh()
-            scan(store)
+            scan(store,inventory=inventory,progress=progress,cancelled=cancelled)
+            if cancelled():
+                return
             watcher.refresh()
             pending=watcher.wait(0)
             if pending:
                 gap(store,"baseline_notification_overlap",paths=pending)
-                scan(store)
+                scan(store,inventory=inventory,notified=pending)
             if not watcher.queue:
                 gap(store,"poll_only",detail="Intermediate states between scans may be absent")
             update("running")
             last_scan=time.monotonic()
-            while not signal_stop.is_set() and not (store.state/("stop-"+token)).exists():
+            while not cancelled():
                 paths=watcher.wait(interval)
                 now=time.monotonic()
                 if paths or now-last_scan >= (2.0 if watcher.queue else interval):
                     if paths:
                         notice=store.emit("monitor.notified",{"paths":sorted(set(paths)),"backend":backend,
                                    "granularity":"coalescible"},source="file_monitor")
-                    scan(store)
+                    scan(store,inventory=inventory,notified=paths,cancelled=cancelled)
                     if paths:
                         observed_paths={e["payload"]["path"] for e in store.events(after=notice["sequence"],event_type="file.modified")}
                         # A vnode notice can combine writes, metadata-only activity or an atomic replacement.
@@ -166,14 +182,14 @@ def worker(store,token,interval):
                 if now-getattr(watcher,"last_heartbeat",0)>=1:
                     update("running")
                     watcher.last_heartbeat=now
-            scan(store)
+            scan(store,inventory=inventory)
         finally:
             watcher.close()
             (store.state/("stop-"+token)).unlink(missing_ok=True)
             update("stopped")
 
 
-def start(store,interval=.25):
+def start(store,interval=.25,*,wait_ready=True):
     if interval<.02:
         raise ValueError("Minimum polling interval is 0.02s")
     if alive(store):
@@ -182,13 +198,11 @@ def start(store,interval=.25):
     cmd=[sys.executable,"-m","traceatlas","--project",str(store.project),"--state",str(store.state),
          "_monitor",token,str(interval)]
     with (store.state/"monitor.log").open("ab") as log:
-        env=os.environ.copy()
-        env["PYTHONPATH"]=os.pathsep.join(p for p in [str(Path(__file__).resolve().parent.parent),env.get("PYTHONPATH")] if p)
-        proc=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,
-                              env=env,creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        proc=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True)
     for _ in range(600):
         info=read_info(store)
-        if info.get("token")==token and info.get("status")=="running":
+        available={"running"} if wait_ready else {"starting","running"}
+        if info.get("token")==token and info.get("status") in available:
             return info
         if proc.poll() is not None:
             if alive(store):
@@ -210,3 +224,4 @@ def stop(store):
             return read_info(store)
         time.sleep(.05)
     raise TimeoutError("Monitor has not acknowledged stop")
+

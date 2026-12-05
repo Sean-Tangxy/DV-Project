@@ -1,3 +1,4 @@
+
 :root{color-scheme:light;--ink:#20283b;--muted:#57647b;--line:#dce1ea;--paper:#fff;--bg:#f2f4f8;--brand:#454bb2;--brand-bg:#eeeffd;--edit:#7955c4;--pass:#0d8466;--fail:#bf3c49;--blocked:#b5650b;--unknown:#788294;--pending:#3573bb;--mixed:#996014;--skipped:#737283;--mono:Consolas,"Cascadia Mono",monospace}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
@@ -84,3 +85,4 @@ body.panel-focused::after{content:"";position:fixed;inset:0;background:#20274166
 body:has(dialog[open]) .panel.is-zoomed{z-index:41}
 @media(max-width:1150px){.panel>.head{flex-wrap:wrap;min-height:46px}.controls{justify-content:flex-start;gap:4px}.metric{gap:6px;padding:5px 8px}.metric strong{font-size:20px}.map-scroll svg{min-width:320px}}
 @media(max-width:760px){main{padding:6px;gap:6px;grid-template-rows:48px minmax(0,1fr) minmax(0,1fr) 17px;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);grid-template-areas:"summary summary" "timeline map" "compare detail" "footer footer"}.summary{gap:4px}.metric{display:block;padding:4px;overflow:hidden}.metric strong{font-size:17px}.metric span{font-size:9px}.top{padding:6px 10px}.top-right{gap:4px}.live{display:none}.head p{font-size:10px}.panel-tools{gap:3px}.controls label{font-size:10px}.controls select{max-width:130px}.panel.is-zoomed{inset:6px}.top-right button{font-size:11px}}
+

@@ -1,3 +1,4 @@
+
 (function(root){
   'use strict';
   const labels=['D0 源码／静态','D1 本地逻辑','D2 替身／进程','D3 真实引擎','D4 界面交互'];
@@ -67,7 +68,7 @@
   function present(M,f,info,eventIndex,session='all'){
     const eventSeen=[...f.events.keys()].some(id=>(eventIndex.get(id)??Infinity)<=info.index&&(session==='all'||M.byId.get(id)?.session===session));
     const life=M.data.fileLifetimes?.[f.path];
-    if(life&&session==='all'){
+    if(life&&(session==='all'||M.data.sharedWorkspace)){
       const past=life.filter(x=>Date.parse(x.at)<=Date.parse(info.event?.time)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
       if(past.length)return past.at(-1).present;
     }
@@ -99,3 +100,4 @@
   }
   root.TestEvidence={labels,testPath,classify,attach,mapScope,depthCeiling,present,depth,refs,metrics};
 })(globalThis);
+

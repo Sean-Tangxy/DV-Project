@@ -298,8 +298,17 @@ class Store:
             for row in db.execute("SELECT sequence,raw FROM events ORDER BY sequence"):
                 self._project(db,json.loads(row["raw"]),row["sequence"])
 
-    def events(self, after=0, limit=None, **filters):
+    def events(self, after=0, limit=None, *, through=None, types=None, **filters):
         clauses, args = ["sequence>?"],[after]
+        if through is not None:
+            clauses.append("sequence<=?")
+            args.append(through)
+        if types is not None:
+            types=tuple(types)
+            if not types:
+                return []
+            clauses.append("event_type IN ("+",".join("?" for _ in types)+")")
+            args.extend(types)
         for key,value in filters.items():
             if key not in {"project_id","workspace_id","event_type","session_id","turn_id","execution_id","run_id"}:
                 raise ValueError(f"Unsupported event filter: {key}")
@@ -311,3 +320,4 @@ class Store:
             args.append(limit)
         with self.connection() as db:
             return [dict(json.loads(row["raw"]),sequence=row["sequence"],ingested_at=row["ingested_at"]) for row in db.execute(sql,args)]
+

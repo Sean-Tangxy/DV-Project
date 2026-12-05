@@ -1,6 +1,8 @@
 """Launch an isolated stdio App Server thread, observe its public protocol and preserve IDs."""
 import contextlib
 import json
+import os
+from pathlib import Path
 import queue
 import subprocess
 import tempfile
@@ -10,13 +12,14 @@ import time
 from .codex_client import extract_claims,scrub
 
 
-def run_app_server(store,prompt,interaction,*,model=None,timeout=180,executable="codex",on_tool_start=None):
+def run_app_server(store,prompt,interaction,*,model=None,timeout=180,executable="codex",
+                   on_tool_start=None,persistent=False,session_id=None):
     if timeout<=0 or not prompt.strip():
         raise ValueError("A non-empty prompt and a positive timeout are required")
     errlog=tempfile.TemporaryFile()
     try:
         p=subprocess.Popen([executable,"app-server","--listen","stdio://"],cwd=store.project,stdin=subprocess.PIPE,
-                       stdout=subprocess.PIPE,stderr=errlog,text=True,encoding="utf-8",start_new_session=True)
+                       stdout=subprocess.PIPE,stderr=errlog,text=True,encoding="utf-8",start_new_session=os.name!="nt")
     except OSError:
         errlog.close()
         raise
@@ -62,11 +65,22 @@ def run_app_server(store,prompt,interaction,*,model=None,timeout=180,executable=
                 response=msg.get("result",{})
                 if msg.get("id")==1:
                     send("initialized",{})
-                    send("thread/start",{"cwd":str(store.project),"model":model,"ephemeral":True,
-                         "approvalPolicy":"never","sandbox":"workspace-write"},2)
+                    workspace = {"cwd":str(store.project), "approvalPolicy":"never", "sandbox":"workspace-write"}
+                    if session_id:
+                        send("thread/resume", {"threadId":session_id, "excludeTurns":True, **workspace}, 2)
+                    else:
+                        send("thread/start", {"model":model,"ephemeral":not persistent, **workspace}, 2)
                 elif msg.get("id")==2:
-                    thread=response["thread"]["id"]
-                    emit("session.started",{"client":"codex app-server","model":response.get("model"),"cwd":str(store.project)})
+                    selected = response["thread"]
+                    reported_cwd = selected.get("cwd") or response.get("cwd")
+                    if reported_cwd and Path(reported_cwd).resolve() != store.project:
+                        raise ValueError("Codex returned a different project directory.")
+                    thread=selected["id"]
+                    if session_id and thread != session_id:
+                        raise ValueError("Codex returned a different conversation.")
+                    emit("session.resumed" if session_id else "session.started",
+                         {"client":"codex app-server","model":response.get("model"),
+                          "cwd":str(store.project),"persistent":persistent})
                     send("turn/start",{"threadId":thread,"input":[{"type":"text","text":prompt,"text_elements":[]}],"effort":"low"},3)
                 elif msg.get("id")==3:
                     turn=response["turn"]["id"]
@@ -140,5 +154,5 @@ def run_app_server(store,prompt,interaction,*,model=None,timeout=180,executable=
     if interaction:
         emit("interaction.resolved",{"status":"completed" if status=="completed" and answer else "failed","answer_event_id":(answer or {}).get("event_id")})
     if thread:
-        emit("session.ended",{"reason":"provider_process_closed"})
+        emit("session.detached" if persistent else "session.ended",{"reason":"provider_process_closed"})
     return status,thread,turn,answer,diagnostics,wire

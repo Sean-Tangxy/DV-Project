@@ -1,3 +1,4 @@
+
 body{font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
 .top{flex:0 0 58px;min-height:58px;padding:6px 14px;background:var(--paper);color:var(--ink);border-bottom:1px solid #dce1ea;gap:22px}
 .brand{flex:none;gap:8px}.brand-mark{background:transparent;border:1px solid #767be0;color:var(--brand);width:25px;height:25px;border-radius:50%;font-size:18px}
@@ -103,3 +104,4 @@ dialog{background:var(--paper);border-color:#dce1ea;border-radius:5px}
 
 .map-scroll .island-label{font-size:14px}.map-scroll .island-count{font-size:12px}.map-region-label{font-size:17px}
 .map-region-label{paint-order:stroke;stroke:#fcfcfe;stroke-width:4px}
+

@@ -11,10 +11,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Callable
 import stat
 import time
 
-from .store import uid, utcnow
+from .store import uid, utcnow, publish, encode
 
 SKIP_DIRS={".git",".hg",".svn","node_modules","vendor","__pycache__",".pytest_cache",".mypy_cache",
            ".ruff_cache",".venv","venv",".tox",".ssh",".aws",".gnupg",".codex",".traceatlas","site-packages"}
@@ -25,7 +26,7 @@ SKIP_FILES=[".env",".env.*","*.pem","*.key","*.p12","*.pfx","*.sqlite*","*.db","
 
 def settings(store):
     path=store.state/"capture.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
 
 
 def allowed(store, rel, cfg=None):
@@ -43,31 +44,54 @@ def allowed(store, rel, cfg=None):
     return not any(fnmatch.fnmatch(p.as_posix(),pat) for pat in cfg.get("exclude",[]))
 
 
+def is_path_redirect(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or (
+        os.name == "nt" and getattr(info, "st_reparse_tag", 0) in {
+            stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT,
+        }
+    )
+
+
 def safe_target(store, relative_path):
     rel=Path(relative_path)
     if not allowed(store,rel):
         raise ValueError(f"Outside capture policy: {relative_path}")
     full=store.project/rel
-    if store.project.is_symlink():
-        raise ValueError("Workspace root was replaced by a symlink")
-    if any(p.is_symlink() for p in (full,*full.parents) if p!=store.project and p.is_relative_to(store.project)):
-        raise ValueError("Symlink outside capture policy")
+    if is_path_redirect(store.project):
+        raise ValueError("Workspace root was replaced by a symlink or junction")
+    for p in reversed((full, *full.parents)):
+        if p != store.project and p.is_relative_to(store.project) and is_path_redirect(p):
+            raise ValueError("Symlink or junction outside capture policy")
     return full
 
 
-def walk(store, onerror=None):
-    if store.project.is_symlink():
-        error=OSError(errno.ELOOP,"Workspace root was replaced by a symlink",str(store.project))
+def walk(store, onerror=None, *, cfg=None):
+    if is_path_redirect(store.project):
+        error=OSError(errno.ELOOP,"Workspace root was replaced by a symlink or junction",str(store.project))
         if onerror:
             onerror(error)
         return
-    cfg=settings(store)
+    cfg=settings(store) if cfg is None else cfg
+    def eligible(base, relative):
+        if not allowed(store, relative, cfg):
+            return False
+        try:
+            return not is_path_redirect(base / relative.name)
+        except OSError as error:
+            if onerror:
+                onerror(error)
+            return False
     for root,dirs,files in os.walk(store.project,followlinks=False,onerror=onerror):
-        base=Path(root).relative_to(store.project)
-        dirs[:]=[n for n in sorted(dirs) if allowed(store,base/n,cfg) and not (Path(root)/n).is_symlink()]
+        directory=Path(root)
+        base=directory.relative_to(store.project)
+        dirs[:]=[n for n in sorted(dirs) if eligible(directory, base/n)]
         for name in sorted(files):
             rel=base/name
-            if allowed(store,rel,cfg) and not (Path(root)/name).is_symlink():
+            if eligible(directory, rel):
                 yield rel.as_posix()
 
 
@@ -96,6 +120,12 @@ def stable_read(store,rel):
     budget=int(settings(store).get("max_bytes", 4*1024*1024))
     def mark(s):
         return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+    def path_mark(s):
+        if os.name != "nt":
+            return mark(s)
+        # NTFS exposes different ctime values through a path and an open handle.
+        # Compare birth time when available and retain identity and content metadata.
+        return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, getattr(s, "st_birthtime_ns", None))
     for _ in range(3):
         # Open each directory relative to its parent, refusing symlinks, where supported.
         with contextlib.ExitStack() as stack:
@@ -114,7 +144,10 @@ def stable_read(store,rel):
             if not stat.S_ISREG(pre.st_mode) or pre.st_size>budget:
                 raise ValueError("non_regular_or_size_limit")
             data=source.read(budget+1)
-            if len(data)<=budget and mark(pre)==mark(os.fstat(data_fd))==mark(full.stat(follow_symlinks=False)):
+            after = os.fstat(data_fd)
+            visible = full.stat(follow_symlinks=False)
+            if (len(data)<=budget and mark(pre)==mark(after)
+                and path_mark(after)==path_mark(visible) and not is_path_redirect(full)):
                 return data
         time.sleep(.01)
     raise OSError("unstable_read")
@@ -179,14 +212,48 @@ def diff(old,new,path,old_version,new_version):
     if a is None or b is None:
         return dict(added=None,deleted=None,hunks=[],format="binary_or_unknown")
     left,right=a.splitlines(keepends=True),b.splitlines(keepends=True)
+    end_old,end_new=len(left),len(right)
+    prefix=0
+    while prefix < min(end_old,end_new) and left[prefix]==right[prefix]:
+        prefix+=1
+    while prefix < min(end_old,end_new) and left[end_old-1]==right[end_new-1]:
+        end_old-=1
+        end_new-=1
+    # Matching a long block of repeated lines can take quadratic time. Keep
+    # both complete snapshots when a large changed region is beyond this budget.
+    if (end_old-prefix)*(end_new-prefix)>2_000_000 or end_old+end_new-2*prefix>20000:
+        return dict(added=None,deleted=None,hunks=[],format="large_change_summary",
+                    old_lines=len(left),new_lines=len(right))
+    window=max(0,prefix-3)
+    before,after=left[window:end_old+3],right[window:end_new+3]
+    matcher=difflib.SequenceMatcher(None,before,after,autojunk=False)
     hunks=[]
-    for op,i,j,k,l in difflib.SequenceMatcher(None,left,right,autojunk=False).get_opcodes():
+    for op,i,j,k,l in matcher.get_opcodes():
         if op!="equal":
-            hunks.append({"old":[i+1,j+1],"new":[k+1,l+1]})
+            hunks.append({"old":[window+i+1,window+j+1],"new":[window+k+1,window+l+1]})
+
+    def line_range(start,stop):
+        count=stop-start
+        return str(window+start+1) if count==1 else f"{window+start+bool(count)},{count}"
+
+    unified=[]
+    if hunks:
+        unified=[f"--- {path}@{old_version}\n",f"+++ {path}@{new_version}\n"]
+        for group in matcher.get_grouped_opcodes(3):
+            _,i,_,k,_=group[0]
+            _,_,j,_,l=group[-1]
+            unified.append(f"@@ -{line_range(i,j)} +{line_range(k,l)} @@\n")
+            for op,i,j,k,l in group:
+                chunks=([(" ",before[i:j])] if op=="equal" else
+                        [("-",before[i:j]),("+",after[k:l])])
+                for tag,lines in chunks:
+                    for line in lines:
+                        unified.append(tag+line)
+                        if not line.endswith(("\n","\r")):
+                            unified.append("\n\\ No newline at end of file\n")
     return dict(added=sum(h["new"][1]-h["new"][0] for h in hunks),
                 deleted=sum(h["old"][1]-h["old"][0] for h in hunks),hunks=hunks,
-                format="text",algorithm="difflib-sequencematcher-v1",
-                unified="".join(difflib.unified_diff(left,right,fromfile=f"{path}@{old_version}",tofile=f"{path}@{new_version}")))
+                format="text",algorithm="difflib-bounded-window-v2",unified="".join(unified))
 
 
 def gap(store,reason,**context):
@@ -209,7 +276,7 @@ def snapshot(store,relative_path,*,before_quality="last_observed",source="file_m
             current=stable_read(store,path)
         except FileNotFoundError:
             # Missing mount/renamed workspace does not prove any child was deleted.
-            if not store.project.is_dir() or store.project.is_symlink():
+            if not store.project.is_dir() or is_path_redirect(store.project):
                 gap(store,"workspace_root_unavailable",path=path)
                 return None
             current=None
@@ -275,27 +342,119 @@ def controlled_move(store,old_path,new_path):
         return transition(store,new_path,after,old,"captured_prewrite","controlled_move",{},old_path=old_path)
 
 
-def scan(store):
+class PollInventory:
+    """Short-lived metadata cache for monitoring, never used by a run manifest."""
+    def __init__(self, audit_seconds=90):
+        self.audit_seconds=audit_seconds
+        self.entries={}
+        self.config=None
+
+    def configure(self,cfg):
+        if cfg!=self.config:
+            self.entries.clear()
+            self.config=cfg
+
+    @staticmethod
+    def mark(path):
+        stat_result=path.lstat()
+        return (stat_result.st_dev,stat_result.st_ino,stat_result.st_mode,stat_result.st_size,
+                stat_result.st_mtime_ns,stat_result.st_ctime_ns)
+
+    def should_read(self,path,mark,now):
+        previous=self.entries.get(path)
+        return previous is None or previous[0]!=mark or now>=previous[1]
+
+    def checked(self,path,mark,now,oversize=False):
+        self.entries[path]=(mark,float("inf") if oversize else now+self.audit_seconds)
+
+
+def scan(store, *, inventory=None, notified=(), progress=None, cancelled=None,
+         on_progress: Callable[[int, int], None] | None = None):
     with store.connection() as db:
-        known={r[0] for r in db.execute("SELECT path FROM file_heads")}
+        heads={r["path"]: dict(r) for r in db.execute("SELECT * FROM file_heads")}
+        known=set(heads)
         initialized=db.execute("SELECT 1 FROM events WHERE event_type='project.baseline' LIMIT 1").fetchone() is not None
+    cfg=settings(store)
+    policy_sig=hashlib.sha256(encode([cfg,sorted(SKIP_DIRS),SKIP_FILES]).encode("utf-8")).hexdigest()
+    cache_path=store.state/"scan_cache.json"
+    try:
+        cached=json.loads(cache_path.read_text(encoding="utf-8")) if inventory is None else {}
+        if not isinstance(cached,dict):
+            cached={}
+    except (OSError,ValueError):
+        cached={}
+    next_cache={}
     errors=[]
-    present=set(walk(store,errors.append))
+    present=set(walk(store,errors.append,cfg=cfg))
+    if inventory is not None:
+        inventory.configure(cfg)
+        for path in inventory.entries.keys()-present:
+            inventory.entries.pop(path)
+    forced={Path(path).as_posix() for path in notified}
+    now=time.monotonic()
     unavailable=[]
     for err in errors:
         directory=Path(err.filename or store.project)
         unavailable.append(directory)
         gap(store,type(err).__name__,path=os.path.relpath(directory,store.project),detail=str(err))
     observed=[]
-    for path in sorted(present|known):
-        if allowed(store,path) and not any((store.project/path).is_relative_to(d) for d in unavailable):
+    paths=sorted(present|known)
+    finished=True
+    if on_progress:
+        on_progress(0,len(paths))
+    for index,path in enumerate(paths,1):
+        if on_progress and index>1 and (index-1)%25==0:
+            on_progress(index-1,len(paths))
+        if cancelled and cancelled():
+            finished=False
+            break
+        project_path=store.project/path
+        if allowed(store,path,cfg) and not any(project_path.is_relative_to(d) for d in unavailable):
             try:
+                mark=None
+                # PollInventory retains its periodic byte audit and notification semantics.
+                before=project_path.stat() if inventory is None and path in present else None
+                entry=cached.get(path)
+                current=heads.get(path)
+                if (inventory is None and path not in forced and before is not None
+                    and stat.S_ISREG(before.st_mode) and isinstance(entry,dict)
+                    and entry.get("policy_sig")==policy_sig
+                    and (entry.get("mtime_ns"),entry.get("size"))==(before.st_mtime_ns,before.st_size)
+                    and current and all(entry.get(k)==current.get(k) for k in ("file_id","version_id","blob_hash"))
+                    and (store.state/"objects"/current["blob_hash"]).is_file()):
+                    observed.append({k:current[k] for k in ("path","file_id","version_id","blob_hash")})
+                    next_cache[path]=entry
+                    continue
+                if inventory is not None and path in present:
+                    mark=inventory.mark(project_path)
+                    if path not in forced and not inventory.should_read(path,mark,now):
+                        continue
+                    if stat.S_ISREG(mark[2]) and mark[3]>int(cfg.get("max_bytes",4*1024*1024)):
+                        if inventory.should_read(path,mark,now):
+                            gap(store,"non_regular_or_size_limit",path=path,size=mark[3])
+                            inventory.checked(path,mark,now,oversize=True)
+                        continue
                 row=snapshot(store,path,baseline=not initialized)
                 if row:
                     observed.append(row)
+                    after=project_path.stat() if before is not None else None
+                    if before is not None and (before.st_mtime_ns,before.st_size)==(after.st_mtime_ns,after.st_size):
+                        next_cache[path]=dict(mtime_ns=after.st_mtime_ns,size=after.st_size,
+                                             policy_sig=policy_sig,**{k:row[k] for k in ("file_id","version_id","blob_hash")})
+                    if mark is not None and inventory.mark(project_path)==mark:
+                        inventory.checked(path,mark,now)
             except (ValueError,OSError) as err:
                 gap(store,str(err),path=path)
-    if not initialized and store.project not in unavailable:
+            finally:
+                if progress:
+                    progress(index,len(paths))
+    if on_progress:
+        on_progress(len(paths) if finished else index-1,len(paths))
+    if inventory is None and finished:
+        publish(cache_path,encode(next_cache).encode("utf-8"))
+    if progress:
+        progress(len(paths) if finished else index-1,len(paths))
+    if finished and not initialized and store.project not in unavailable:
         with writer_lock(store), store.connection() as db:
             exists=db.execute("SELECT 1 FROM events WHERE event_type='project.baseline' LIMIT 1").fetchone()
             if not exists:

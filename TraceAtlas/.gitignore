@@ -1,7 +1,0 @@
-runtime/
-.traceatlas/
-__pycache__/
-*.pyc
-.venv/
-.env*
-*secret*

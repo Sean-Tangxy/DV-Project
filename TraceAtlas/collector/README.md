@@ -1,5 +1,35 @@
 # TraceAtlas 本地采集器
 
+本目录是由交付包提取的可维护源码。原始回放、报告和历史验收数据保留在仓库根目录的《TraceAtlas_采集器与验收证据.zip》中。
+
+## Windows 原生安装与验证
+
+在本目录打开 PowerShell。使用 Python 创建独立环境，安装采集器与本次验证使用的依赖，再运行小型实验。输出目录必须尚未存在。
+
+```powershell
+python -m venv .venv
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pip install ".[test]" "pytest==9.0.2" "coverage==7.13.1"
+$out = Join-Path ([IO.Path]::GetTempPath()) ("traceatlas-" + [guid]::NewGuid())
+& $py fixtures/verify_portability.py --output $out
+```
+
+实验使用临时项目，检查中文路径、外部原子保存、受控写入、带 BOM 的 CRLF 源码版本、两次独立 pytest 运行、逐实例覆盖、超时和中文离线导出。输出 `results.json` 和可双击打开的 `review.html`。
+
+采集自己的 Python 项目时，将 `$project` 设为项目绝对路径，`$state` 设为专用证据目录。
+
+```powershell
+& $py -m traceatlas start --project $project --state $state
+& $py -m traceatlas pytest --project $project --state $state -- -q
+& $py -m traceatlas serve --project $project --state $state --port 8765
+# 在浏览器打开 http://127.0.0.1:8765/，按 Ctrl+C 关闭预览。
+& $py -m traceatlas stop --project $project --state $state
+```
+
+Windows 和 Linux 使用轮询，频繁的外部写入可能出现合并。需要保留每一笔写入的前镜像时，通过 `traceatlas write` 执行受控写入。
+
+## 原交付说明
+
 TraceAtlas 将原始可见消息、磁盘版本和 pytest 阶段报告写入本机事件库。打开交付根目录的 [真实 Codex 轮次](../01_真实Codex轮次回放.html) 或 [pytest 逐实例与版本](../02_pytest逐实例与版本.html) 即可离线查看实测结果。原作品在 [TraceAtlas-Submission/index.html](../TraceAtlas-Submission/index.html)。验收范围见[总报告](../00_验收报告.md)。
 
 ## 安装与首次采集
@@ -57,3 +87,4 @@ traceatlas serve --project "$replay_dir/project" --state "$replay_dir/state" --p
 移除时先 `stop`，结束预览，然后在安装环境运行 `python -m pip uninstall traceatlas-collector`。状态目录中的证据可独立保留。若自行启用过项目 hook，移除对应 hook 配置即可。此交付的采集器只在明确启动或加载时运行。
 
 [十类数据与 API](docs/data-contract.md) · [事件 Schema](docs/event-schema.json) · [pytest 验收](docs/pytest-validation.md) · [在线及离线界面](docs/live-preview.md)
+

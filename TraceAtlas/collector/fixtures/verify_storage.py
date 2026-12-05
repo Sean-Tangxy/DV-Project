@@ -126,3 +126,4 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("output")
     verify(p.parse_args().output)
+

@@ -11,7 +11,7 @@ from .files import decode,location,symbols
 from .store import utcnow
 
 RESULTS=("passed","failed","error","skipped","xfailed","xpassed","interrupted","unknown")
-DEPTHS=("D1","D2","D3","D4","unknown")
+DEPTHS=("D0","D1","D2","D3","D4","unknown")
 
 
 def point(e):
@@ -35,23 +35,33 @@ def stats(ids,executions):
     outcomes=Counter(i["outcome"] for i in items)
     denom=sum(outcomes[k] for k in ("passed","failed","error"))
     return dict(count=len(items),depths=dict(depths),classified=classified,
-                mean_depth=sum(k*depths["D"+str(k)] for k in range(1,5))/classified if classified else None,
+                mean_depth=sum(k*depths["D"+str(k)] for k in range(0,5))/classified if classified else None,
                 outcomes=dict(outcomes),failures=outcomes["failed"]+outcomes["error"],
                 pass_denominator=denom,pass_rate=outcomes["passed"]/denom if denom else None)
 
 
-def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run_id=None,claim_id=None,as_of=None,kind="observed"):
-    all_events=store.events()
-    if as_of is not None:
-        all_events=[e for e in all_events if e["sequence"]<=int(as_of)]
-    cursor=all_events[-1]["sequence"] if all_events else 0
+MAP_EVENTS=(
+    "run.started","run.ended","pytest.collected","pytest.deselected","pytest.collection_error",
+    "execution.started","execution.ended","depth.classified","file.modified","file.observed",
+    "coverage.recorded","claim.extracted","claim.linked","message.received","message.completed",
+    "capture.gap","manual.feedback","history.file_reference","history.pytest_result",
+)
+
+
+def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run_id=None,claim_id=None,as_of=None,kind="observed",compact=False,profile_file_id=None):
+    if as_of is None and compact:
+        with store.connection() as db:
+            as_of=db.execute("SELECT coalesce(max(sequence),0) FROM events").fetchone()[0]
+    limit=int(as_of) if as_of is not None else None
+    all_events=store.events(through=limit,types=MAP_EVENTS if compact else None)
+    cursor=limit if compact else (all_events[-1]["sequence"] if all_events else 0)
     source_counts=Counter(e["provenance"]["kind"] for e in all_events)
-    if kind not in {"observed","historical","synthetic"}:
+    if kind not in {"observed","historical","synthetic","combined"}:
         raise ValueError("Unknown evidence source")
     admissible=set()
     # A derived label must cite evidence in this provenance scope or point to a scoped execution.
     for e in all_events:
-        if e["provenance"]["kind"]==kind:
+        if e["provenance"]["kind"]==kind or kind=="combined" and e["provenance"]["kind"] in {"observed","historical"}:
             admissible.add(e["event_id"])
     base_ex={e["execution_id"] for e in all_events if e.get("execution_id") and e["event_id"] in admissible and e["event_type"]=="execution.started"}
     events=[e for e in all_events if e["event_id"] in admissible or e["provenance"]["kind"]=="derived" and
@@ -141,8 +151,12 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
                 f=version_file(p["file_id"],p["path"])
                 f["path"]=p["path"]
                 z=dict(p,event_id=e["event_id"],time=point(e),turn_id=e.get("turn_id"))
+                if compact:
+                    z["diff"]={k:v for k,v in p.get("diff",{}).items() if k!="hunks"}
                 changes.append(z)
                 f["edits"].append(p["edit_id"])
+                if compact and f["file_id"]!=profile_file_id:
+                    continue
                 for side,key,field in (("old","before_version_id","deleted"),("new","after_version_id","added")):
                     for h in p.get("diff",{}).get("hunks",[]):
                         items=syms(p[key])
@@ -152,12 +166,19 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
                                 column(f,s)[field]+=1
     test_files=defaultdict(set)
     test_versions={}
-    for e in by_type["pytest.collected"]:
+    for e in ([] if compact else by_type["pytest.collected"]):
         p=e["payload"]
         if e.get("run_id") in runs and p.get("test_version_id"):
             test_versions[p["test_version_id"]]=p["path"]
     for eid,x in xs.items():
         test_files[x["path"]].add(eid)
+    # A filename can identify a test candidate without proving an execution.
+    for f in files.values():
+        name=PurePosixPath(f["path"]).name
+        if f["last_observed_exists"] and name.endswith(".py") and (
+            name.startswith("test_") or name.endswith("_test.py")
+        ):
+            test_files.setdefault(f["path"],set())
     relations=[]
     for e in by_type["coverage.recorded"]:
         eid=e.get("execution_id")
@@ -167,12 +188,16 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
         v=versions.get(p.get("version_id"))
         verified=bool(v and v["file_id"]==p.get("file_id") and v["path"]==p.get("path") and p.get("lines"))
         rel=dict(execution_id=eid,source_path=xs[eid]["path"],target_path=p.get("path"),version_id=p.get("version_id"),
-                 event_id=e["event_id"],verified=verified,relation_type="dynamic_coverage",lines=p.get("lines",[]),phase=p.get("phase"))
+                 event_id=e["event_id"],verified=verified,relation_type="dynamic_coverage",phase=p.get("phase"))
+        if not compact:
+            rel["lines"]=p.get("lines",[])
         relations.append(rel)
         if not verified:
             continue
         f=version_file(v["file_id"],v["path"])
         f["executions"].add(eid)
+        if compact and f["file_id"]!=profile_file_id:
+            continue
         for line in p.get("lines",[]):
             s=location(syms(v["version_id"]),line)
             if s:
@@ -210,10 +235,18 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
         p=e["payload"]
         if e.get("execution_id") in xs and p.get("verified") and p.get("relation_type")=="behavior_check":
             behavior.append(dict(p,execution_id=e["execution_id"],event_id=e["event_id"]))
+    versions_by_file=defaultdict(list)
+    if not compact:
+        for vid, v in versions.items():
+            versions_by_file[v["file_id"]].append(vid)
     for f in files.values():
         f["stats"]=stats(f["executions"],xs)
         f["executions"]=sorted(f["executions"])
-        f["versions"]=[v["version_id"] for v in versions.values() if v["file_id"]==f["file_id"]]
+        if compact and f["file_id"]!=profile_file_id:
+            f.pop("columns")
+            f.pop("versions")
+            continue
+        f["versions"]=versions_by_file[f["file_id"]]
         f["columns"]=[dict(s,executions=sorted(s["executions"])) for s in f["columns"].values()]
         by_version=defaultdict(set)
         for col in f["columns"]:
@@ -235,7 +268,7 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
         if rel["verified"] and rel["target_path"] not in test_files:
             clusters[rel["source_path"]].add(str(PurePosixPath(rel["target_path"]).parent))
     for path,ids in test_files.items():
-        label=", ".join(sorted(clusters[path])) or "未确认映射"
+        label=", ".join(sorted(clusters[path])) or ("未确认映射" if ids else "暂无执行记录")
         g=group("test",label)
         g["files"].add(path)
         g["executions"].update(ids)
@@ -252,6 +285,9 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
           if own(e) and (not run_id or e.get("run_id") in (None,run_id))]
     messages=[dict(e["payload"],session_id=e.get("session_id"),turn_id=e.get("turn_id"),event_id=e["event_id"],time=point(e))
               for e in events if e["event_type"] in {"message.received","message.completed"} and own(e)]
+    historical=[dict({k:v for k,v in e["payload"].items() if k not in {"diff","output"}},
+                     event_id=e["event_id"],turn_id=e.get("turn_id"),session_id=e.get("session_id"),type=e["event_type"])
+                for e in events if e["event_type"] in {"history.file_reference","history.pytest_result"} and own(e)]
     turns=[{"session_id":sid,"turn_id":tid} for sid,tid in dict.fromkeys((e.get("session_id"),e.get("turn_id")) for e in events if e.get("turn_id"))]
     return dict(schema_version=1,rule_version="atlas-v1",as_of_sequence=cursor,project_id=store.project_id,
                 workspace_id=store.workspace_id,project=store.project.name,scope=dict(from_time=from_time,to_time=to_time,turn_id=turn_id,
@@ -261,7 +297,7 @@ def atlas(store, *, from_time=None,to_time=None,turn_id=None,session_id=None,run
                 files=list(files.values()),test_files=[dict(path=p,executions=sorted(ids),stats=stats(ids,xs)) for p,ids in test_files.items()],
                 islands=[dict(role=k[0],name=k[1],files=sorted(v["files"]),executions=sorted(v["executions"]),stats=stats(v["executions"],xs)) for k,v in islands.items()],
                 edges=[dict(test_island=k[0],project_island=k[1],count=len(v)) for k,v in edges.items()],
-                relations=relations,static_relations=static_relations,behavior_checks=behavior,claims=claims,gaps=gaps,messages=messages,turns=turns,
+                relations=relations,static_relations=static_relations,behavior_checks=behavior,claims=claims,gaps=gaps,messages=messages,turns=turns,historical=historical,
                 feedback=[dict(e["payload"],event_id=e["event_id"]) for e in by_type["manual.feedback"] if own(e)],
                 interactions=[dict(e["payload"],event_id=e["event_id"]) for e in events if e["event_type"].startswith("interaction.") and own(e)])
 
@@ -290,3 +326,4 @@ def claim_link(store,claim_id,run_id,*,basis="user_confirmed",comparable=False):
                       evidence_ids=refs),source="claim_review",run_id=run_id,
                       provenance=dict(kind=claim["provenance"]["kind"] if claim["provenance"]["kind"] in {"synthetic","historical"} else "derived",
                                       completeness="complete" if complete else "partial",evidence_ids=refs))
+

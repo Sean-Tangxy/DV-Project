@@ -36,7 +36,7 @@ def capture_hook(store, record):
         p.update(role="user",text=scrub(str(record.get("prompt",""))),message_id=uid("message"))
     tool_input=record.get("tool_input") or {}
     if event in ("PreToolUse","PostToolUse") and p["tool_name"] in ("Bash","apply_patch") and isinstance(tool_input,dict):
-        command=scrub(str(tool_input.get("command",tool_input.get("cmd",tool_input.get("input",tool_input.get("patch",""))))))
+        command=scrub(str(tool_input.get("command","")))
         p.update(command=command[:65536],command_truncated=len(command)>65536)
         if event=="PostToolUse":
             output=scrub(json.dumps(record.get("tool_response"),ensure_ascii=False))

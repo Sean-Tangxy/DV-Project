@@ -31,7 +31,7 @@ def main(output):
         for label,args in (("pytest_cov",["-p","pytest_cov.plugin","--cov=units","test_units.py"]),
                            ("xdist",["-p","xdist.plugin","-n","2","test_units.py"]),
                            ("rerun",["-p","pytest_rerunfailures","--reruns","1","test_retry.py"])):
-            code = run_pytest(store,["-q",*args])
+            code = run_pytest(store,["-q","--basetemp",str(Path(scratch)/f"pytest-{label}"),*args])
             rid = store.events(event_type="run.started")[-1]["run_id"]
             es = store.events(run_id=rid)
             sel = lambda kind: [e for e in es if e["event_type"]==kind]
@@ -56,7 +56,7 @@ def main(output):
         env = dict(os.environ, TRACEATLAS_PROJECT=str(project), TRACEATLAS_STATE=str(store.state))
         env["PYTHONPATH"] = os.pathsep.join([str(BASE), env.get("PYTHONPATH", "")])
         env.pop("TRACEATLAS_IDS", None)
-        env.pop("TRACEATLAS_LAUNCH_PARENT_PID", None)
+        env.pop("TRACEATLAS_PYTEST_ROOT_PID", None)
         for label, flags in (("direct_plugin", ["-p", "traceatlas.pytest_plugin"]), ("unloaded_pytest", [])):
             argv = [sys.executable, "-m", "pytest", *flags, "-q", "test_units.py"]
             proc = subprocess.run(argv, cwd=project, env=env, capture_output=True, text=True)

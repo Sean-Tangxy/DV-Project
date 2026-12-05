@@ -6,7 +6,7 @@ from traceatlas.files import head, scan
 from traceatlas.store import Store
 
 
-def test_unavailable_root_preserves_children_and_never_scans_replacement(tmp_path):
+def test_unavailable_root_preserves_children_and_never_scans_replacement(tmp_path, directory_redirect):
     root = tmp_path / "project"
     root.mkdir()
     (root / "example.py").write_text("N=1")
@@ -17,7 +17,7 @@ def test_unavailable_root_preserves_children_and_never_scans_replacement(tmp_pat
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     (outside / "outside.py").write_text("N=2")
-    root.symlink_to(outside, target_is_directory=True)
+    directory_redirect(root, outside)
     assert scan(state) == []
     assert not state.events(event_type="file.modified")
     assert head(state, "example.py")["version_id"] == original["version_id"]

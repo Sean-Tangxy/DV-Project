@@ -1,3 +1,4 @@
+
 (function(root){
   'use strict';
 
@@ -42,24 +43,50 @@
   }
 
   function cluster(profiles){
-    const groups=profiles.map(profile=>[profile]);
-    const distances=profiles.map(a=>profiles.map(b=>.75*distance(a.files,b.files)+.25*distance(a.modules,b.modules)));
-    while(groups.length>4){
-      let first=0,second=1,closest=Infinity;
-      for(let a=0;a<groups.length;a++)for(let b=a+1;b<groups.length;b++){
-        if(distances[a][b]<closest-1e-12){first=a;second=b;closest=distances[a][b];}
-      }
-      const firstSize=groups[first].length,secondSize=groups[second].length;
-      for(let i=0;i<groups.length;i++){
-        if(i===first||i===second)continue;
-        distances[first][i]=distances[i][first]=(distances[first][i]*firstSize+distances[second][i]*secondSize)/(firstSize+secondSize);
-      }
-      groups[first].push(...groups[second]);
-      groups.splice(second,1);
-      distances.splice(second,1);
-      for(const row of distances)row.splice(second,1);
+    const n=profiles.length,groups=profiles.map(profile=>[profile]);
+    if(n<=4)return groups;
+    // Average linkage with a lazy pair heap: O(P^2 log P), rather than
+    // rescanning every remaining pair after each merge (O(P^3)).
+    const distances=Array.from({length:n},()=>new Float64Array(n));
+    const active=new Uint8Array(n).fill(1),versions=new Uint32Array(n),heap=[];
+    const before=(a,b)=>a.d<b.d-1e-12||(Math.abs(a.d-b.d)<=1e-12&&(a.a<b.a||a.a===b.a&&a.b<b.b));
+    function push(a,b,d){
+      if(a>b)[a,b]=[b,a];
+      const pair={a,b,d,va:versions[a],vb:versions[b]};
+      let i=heap.length;heap.push(pair);
+      while(i){const parent=(i-1)>>>1;if(!before(pair,heap[parent]))break;heap[i]=heap[parent];i=parent;}
+      heap[i]=pair;
     }
-    return groups;
+    function pop(){
+      const first=heap[0],last=heap.pop();
+      if(heap.length){
+        let i=0;
+        while(i*2+1<heap.length){
+          let child=i*2+1;
+          if(child+1<heap.length&&before(heap[child+1],heap[child]))child++;
+          if(!before(heap[child],last))break;
+          heap[i]=heap[child];i=child;
+        }
+        heap[i]=last;
+      }
+      return first;
+    }
+    for(let a=0;a<n;a++)for(let b=a+1;b<n;b++){
+      const d=.75*distance(profiles[a].files,profiles[b].files)+.25*distance(profiles[a].modules,profiles[b].modules);
+      distances[a][b]=distances[b][a]=d;push(a,b,d);
+    }
+    for(let remaining=n;remaining>4;remaining--){
+      let pair;
+      do{pair=pop();}while(!active[pair.a]||!active[pair.b]||pair.va!==versions[pair.a]||pair.vb!==versions[pair.b]);
+      const {a,b}=pair,na=groups[a].length,nb=groups[b].length;
+      versions[a]++;active[b]=0;
+      for(let i=0;i<n;i++)if(active[i]&&i!==a){
+        const d=(distances[a][i]*na+distances[b][i]*nb)/(na+nb);
+        distances[a][i]=distances[i][a]=d;push(a,i,d);
+      }
+      groups[a].push(...groups[b]);
+    }
+    return groups.filter((_,i)=>active[i]);
   }
 
   function labelsFor(groups,scope){

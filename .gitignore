@@ -1,0 +1,18 @@
+# Local archive (obsolete midterm artifacts & historical bundles)
+/TraceAtlas/_archive/
+
+# Runtime collector state & caches (per-machine)
+.traceatlas/
+
+# Python virtualenvs, caches & build outputs
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+
+# Local AI assistant scratch dirs
+.workbuddy/
+.workbuddy-ai/

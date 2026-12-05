@@ -1,11 +1,12 @@
+
 (function(root){
   'use strict';
 
   const missing='unmapped';
   const labels=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2});
-  const sum=paths=>paths.reduce((total,path)=>total+path.weight,0);
   const n=value=>+value.toFixed(3);
   const bandsOf=()=>[0,0,0,0,0,0];
+  const failed=row=>row.item.result==='fail'||row.item.result==='error';
 
   function groupBy(items,key){
     const groups=new Map();
@@ -29,14 +30,13 @@
     return records;
   }
 
-  function collect(records,stats,file){
+  function collect(records,stats){
     const paths=new Map();
     for(const record of records)for(const target of record.targets){
-      if(file&&record.source!==file&&target!==file)continue;
-      const from=file?record.source:record.from,to=file||target===missing?target:stats.get(target).file.atlasGroup;
+      const from=record.from,to=target===missing?target:stats.get(target).file.atlasGroup;
       const key=JSON.stringify([from,to]);
       if(!paths.has(key))paths.set(key,{key,from,to,weight:0,depths:new Set()});
-      const path=paths.get(key),amount=1/record.targets.length;
+      const path=paths.get(key),amount=1/(record.denominator??record.targets.length);
       path.weight+=amount;path.depths.add(record.level);
     }
     return [...paths.values()];
@@ -44,7 +44,7 @@
 
   function prepare(rows,stats){
     const records=recordsFor(rows,stats);
-    return {records,routes:collect(records,stats,null)};
+    return {records,routes:collect(records,stats)};
   }
 
   function compositionFor(records,stats,atlas,state){
@@ -54,30 +54,89 @@
     const names=id=>id===missing?'无目标映射':stats.get(id)?.file.path??atlas.byGroup.get(id)?.label??id;
     const route=kind==='route'?JSON.parse(key):null;
     const group=kind==='island'?atlas.byGroup.get(key):null;
-    const testFile=kind==='file'&&stats.get(key)?.file.side==='test';
-    const title=route?route.map(names).join(' → '):names(key);
-    const totals=bandsOf(),evidence=[],depth=state.depthFilter;
+    const incoming=group?.side==='product'||kind==='file'&&stats.get(key)?.file.side==='product';
+    const title=route?'测试 '+names(route[0])+' → '+(route[1]===missing?names(route[1]):'项目 '+names(route[1])):
+      (incoming?'项目':'测试')+(group?'岛 ':'文件 ')+names(key);
+    const totals=bandsOf(),evidence=[],matched=[],mappings=new Map(),depth=state.depthFilter;
+    const files=group?new Map(group.files.flatMap(file=>{
+      const id=file.path.toLowerCase();
+      return stats.has(id)?[[id,{id,path:file.path,bins:bandsOf(),failed:false}]]:[];
+    })):null;
     for(const record of records){
-      let matches;
+      let targets=record.targets;
       if(route){
-        matches=record.from===route[0]&&record.targets.some(target=>(stats.get(target)?.file.atlasGroup??missing)===route[1]);
-      }else if(group?.side==='test'){
-        matches=record.from===key;
-      }else if(group){
-        matches=record.targets.some(target=>stats.get(target)?.file.atlasGroup===key);
+        if(record.from!==route[0])continue;
+        targets=targets.filter(target=>(stats.get(target)?.file.atlasGroup??missing)===route[1]);
+      }else if(incoming){
+        targets=targets.filter(target=>group?stats.get(target)?.file.atlasGroup===key:target===key);
       }else{
-        matches=testFile?record.source===key:record.targets.includes(key);
+        if((group?record.from:record.source)!==key)continue;
       }
-      if(!matches)continue;
+      if(!targets.length)continue;
       totals[record.level]++;
-      if(depth===record.level)evidence.push(record.row);
+      if(files){
+        const members=incoming?targets:[record.source];
+        for(const id of members){
+          const file=files.get(id);
+          if(!file)continue;
+          file.bins[record.level]++;
+          file.failed||=failed(record.row);
+        }
+      }
+      matched.push({...record,targets,denominator:record.targets.length});
+      if(depth!=null&&depth!==record.level)continue;
+      evidence.push(record.row);
+      for(const target of targets){
+        const id=route?target:incoming?(group?record.from:record.source):
+          group?(stats.get(target)?.file.atlasGroup??missing):target;
+        mappings.set(id,(mappings.get(id)??0)+1/record.targets.length);
+      }
     }
-    return {title,totals,evidence,depth};
+    const mapping=[...mappings].map(([id,weight])=>({name:names(id),weight})).sort((a,b)=>b.weight-a.weight);
+    const file=kind==='file'?{key,incoming}:null;
+    return {title,totals,evidence,depth,mapping,matched,file,files:files&&[...files.values()],heading:incoming?'来源测试':'映射目标'};
+  }
+
+  function symbolRows(composition,profileFor){
+    const {file,evidence}=composition, profiles=new Map(),groups=new Map();
+    function get(path){
+      const key=path.toLowerCase();
+      if(!profiles.has(key)){
+        const profile=profileFor(key);
+        const names=[...new Set([...(profile.snapshot??[]),...Array.from(profile.changes?.keys()??[])])];
+        profiles.set(key,{...profile,byShort:groupBy(names,name=>name.split('.').at(-1))});
+      }
+      return profiles.get(key);
+    }
+    function group(path,name){
+      const profile=get(path),names=profile.byShort.get(name);
+      const resolved=names?.length===1?names[0]:name;
+      const key=JSON.stringify([path.toLowerCase(),resolved]);
+      if(!groups.has(key))groups.set(key,{path,name:resolved,tests:new Map(),bins:bandsOf(),changed:profile.changes?.get(resolved)});
+      return groups.get(key);
+    }
+    if(file.incoming){
+      for(const name of get(file.key).snapshot??[])group(file.key,name);
+    }
+    for(const name of get(file.key).changes?.keys()??[])group(file.key,name);
+    for(const row of evidence){
+      const {item}=row,level=item.level??5;
+      const links=Object.entries(item.targets).filter(([path])=>!file.incoming||path.toLowerCase()===file.key);
+      if(!links.length&&!file.incoming)links.push(['',[]]);
+      for(const [path,[,symbol]] of links){
+        const entry=group(path,symbol||'无符号映射'),key=JSON.stringify([item.identity,level]);
+        if(!entry.tests.has(key))entry.bins[level]++;
+        const prior=entry.tests.get(key);
+        if(!prior||failed(row)&&!failed(prior)||failed(row)===failed(prior)&&row.run.time>prior.run.time)entry.tests.set(key,row);
+      }
+    }
+    return {rows:[...groups.values()].sort((a,b)=>Number(Boolean(b.changed))-Number(Boolean(a.changed))||
+      b.tests.size-a.tests.size||a.path.localeCompare(b.path)||a.name.localeCompare(b.name))};
   }
 
   function islandPort({coastline},side){
     const low=Math.min(...coastline.map(([,y])=>y)),high=Math.max(...coastline.map(([,y])=>y));
-    return {y:(low+high)/2,capacity:(high-low)*.64,x(y){
+    return {y:(low+high)/2,span:(high-low)*.5,x(y){
       const edges=[];
       for(let i=0;i<coastline.length;i++){
         const [ax,ay]=coastline[i],[bx,by]=coastline[(i+1)%coastline.length];
@@ -87,34 +146,28 @@
     }};
   }
 
-  function allocate(groups,node,other,scale){
+  function allocate(groups,node,other){
     const slots=new Map();
     for(const paths of groups.values()){
-      let y=node(paths[0]).y-sum(paths)*scale/2;
       paths.sort((a,b)=>other(a).y-other(b).y);
-      for(const path of paths){slots.set(path,y);y+=path.weight*scale;}
+      const {y,span}=node(paths[0]),step=Math.min(7,span/paths.length);
+      paths.forEach((path,i)=>slots.set(path,y+(i-(paths.length-1)/2)*step));
     }
     return slots;
   }
 
-  function band(start,end,coast,w){
-    const [left,right]=coast,mid=(left+right)/2,[x1,y1,x1Bottom]=start,[x2,y2,x2Bottom]=end;
-    return 'M'+n(x1)+','+n(y1)+' L'+n(left)+','+n(y1)+' C'+n(mid)+','+n(y1)+' '+n(mid)+','+n(y2)+' '+n(right)+','+n(y2)+' L'+n(x2)+','+n(y2)+
-      ' L'+n(x2Bottom)+','+n(y2+w)+' L'+n(right)+','+n(y2+w)+' C'+n(mid)+','+n(y2+w)+' '+n(mid)+','+n(y1+w)+' '+n(left)+','+n(y1+w)+' L'+n(x1Bottom)+','+n(y1+w)+'Z';
+  function channel({start,end},coast){
+    const [x1,y1]=start,[x2,y2]=end,[left,right]=coast??[x1,x2],mid=(left+right)/2;
+    return 'M'+[x1,y1].map(n)+(coast?' L'+[left,y1].map(n):'')+
+      ' C'+[mid,y1,mid,y2,right,y2].map(n)+(coast?' L'+[x2,y2].map(n):'');
   }
 
-  function render({scope,stats,state,layout,footprints,atlas,colors,escape,show}){
-    const selected=state.file,{records,routes}=scope;
-    const composition=compositionFor(records,stats,atlas,state);
-    if(!show)return {ribbons:'',terminal:'',composition};
-    const paths=selected?collect(records,stats,selected):routes;
-    const terminal={x:()=>layout.coast[1]+12,y:layout.terminalY,capacity:12};
+  function geometry(paths,layout,footprints){
+    const terminal={x:()=>layout.terminalX,y:layout.terminalY,span:12};
     const from=new Map(),to=new Map();
     function port(id,side){
       if(id===missing)return terminal;
-      if(!selected)return islandPort(footprints.get(id),side);
-      const {x,y,r}=layout.positions.get(id);
-      return {x:()=>x+side*r*.84,y,capacity:r*.95};
+      return islandPort(footprints.get(id),side);
     }
     for(const path of paths){
       if(!from.has(path.from))from.set(path.from,port(path.from,1));
@@ -122,42 +175,237 @@
     }
     const source=path=>from.get(path.from),target=path=>to.get(path.to);
     const sources=groupBy(paths,p=>p.from),targets=groupBy(paths,p=>p.to);
-    let scale=paths.length?150/sum(paths):0;
-    for(const set of sources.values())scale=Math.min(scale,source(set[0]).capacity/sum(set));
-    for(const set of targets.values())scale=Math.min(scale,target(set[0]).capacity/sum(set));
-    const left=allocate(sources,source,target,scale),right=allocate(targets,target,source,scale);
-    const name=id=>id===missing?'无目标映射':selected?stats.get(id).file.path:atlas.byGroup.get(id).label;
-    const ribbons=paths.sort((a,b)=>b.weight-a.weight).map(path=>{
-      const w=path.weight*scale,a=left.get(path),b=right.get(path);
-      const start=[source(path).x(a)-.6,a,source(path).x(a+w)-.6];
-      const end=[target(path).x(b)+.6,b,target(path).x(b+w)+.6];
-      const title=name(path.from)+' → '+name(path.to)+' · '+labels.format(path.weight)+' 执行条目权重';
-      const hit=w<3?' stroke="transparent" stroke-width="3"':'';
-      const focus=state.depthSelection;
-      const matches=!focus||selected||(focus.kind==='route'?focus.key===path.key:[path.from,path.to].includes(focus.key));
-      const depth=state.depthFilter;
-      const active=depth!=null&&matches&&path.depths.has(depth);
-      const faded=!matches||(depth!=null&&!active);
-      const action=selected?'':' data-depth-route="'+escape(path.key)+'" role="button" tabindex="0" aria-label="'+escape(title)+'"';
-      return '<g class="flat-depth-route'+(active?' is-active':'')+(faded?' is-muted':'')+'" data-flow-weight="'+path.weight+'"'+action+' fill="'+(active?colors[depth]:'#89a1a9')+'"><title>'+escape(title)+'</title><path d="'+band(start,end,layout.coast,w)+'"'+hit+'/></g>';
-    }).join('');
-    const terminalLabel=to.has(missing)?'<g class="flat-depth-missing"><rect x="'+terminal.x()+'" y="'+(terminal.y-9)+'" width="82" height="18" rx="4"/><text x="'+(terminal.x()+41)+'" y="'+(terminal.y+4)+'">无目标映射</text></g>':'';
-    return {ribbons,terminal:terminalLabel,composition};
+    const left=allocate(sources,source,target),right=allocate(targets,target,source);
+    return paths.map(path=>{
+      const a=left.get(path),b=right.get(path);
+      return {path,start:[source(path).x(a),a],end:[target(path).x(b),b]};
+    });
   }
 
-  function showComposition(host,composition,colors,names,escape,select,close){
+  const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
+  function touches(rect,{box,polygon}){
+    if(!intersects(rect,box))return false;
+    if(!polygon)return true;
+    // The coastline is a convex hull. An edge separating all four corners rules out contact.
+    const [l,t,r,b]=rect,corners=[[l-1,t-1],[r+1,t-1],[r+1,b+1],[l-1,b+1]];
+    return !polygon.some(([x,y],i)=>{
+      const [nx,ny]=polygon[(i+1)%polygon.length];
+      return corners.every(([cx,cy])=>(nx-x)*(cy-y)-(ny-y)*(cx-x)<0);
+    });
+  }
+  function clear(lines,obstacles,coast){
+    const pad=2;
+    for(const {path,start,end} of lines){
+      let [x1,y1]=start,[x2,y2]=end;
+      if(x1>=x2)return false;
+      const bounds=[x1-pad,Math.min(y1,y2)-pad,x2+pad,Math.max(y1,y2)+pad];
+      const nearby=obstacles.filter(({id,box})=>id!==path.from&&id!==path.to&&intersects(bounds,box));
+      if(coast){
+        const [left,right]=coast;
+        if(x1>left||x2<right)return false;
+        if(nearby.some(obstacle=>touches([bounds[0],y1-pad,left+pad,y1+pad],obstacle)||touches([right-pad,y2-pad,bounds[2],y2+pad],obstacle)))return false;
+        x1=left;x2=right;
+      }
+      if(!nearby.length)continue;
+      // Both coordinates are monotone, so sampling consecutive endpoints bounds each slice.
+      let prev=[x1,y1];
+      for(let i=1;i<=24;i++){
+        const t=i/24,fadeY=t*t*(3-2*t),fadeX=(3*t-3*t*t+2*t*t*t)/2;
+        const next=[x1+(x2-x1)*fadeX,y1+(y2-y1)*fadeY];
+        const slice=[prev[0]-pad,Math.min(prev[1],next[1])-pad,next[0]+pad,Math.max(prev[1],next[1])+pad];
+        if(nearby.some(obstacle=>touches(slice,obstacle)))return false;
+        prev=next;
+      }
+    }
+    return true;
+  }
+
+  function render({scope,stats,state,layout,footprints,atlas,colors,escape,show}){
+    const {records,routes}=scope;
+    const composition=compositionFor(records,stats,atlas,state);
+    if(!show)return {lines:'',terminal:'',composition};
+    const focus=composition&&new Map(collect(composition.matched,stats).map(path=>[path.key,path]));
+    const main=new Map();
+    for(const path of routes)if(path.to!==missing&&path.weight>(main.get(path.from)?.weight??0))main.set(path.from,path);
+    const name=id=>id===missing?'无目标映射':atlas.byGroup.get(id).label;
+    const lines=geometry(routes,layout,footprints).filter(({path})=>!focus||focus.has(path.key)).map(shape=>{
+      const {path}=shape,detail=focus?.get(path.key)??path,depth=state.depthFilter;
+      const primary=Boolean(focus)||main.get(path.from)===path;
+      const title='测试 '+name(path.from)+' → '+(path.to===missing?name(path.to):'项目 '+name(path.to))+' · '+labels.format(detail.weight)+' 映射权重';
+      const faded=depth!=null&&!detail.depths.has(depth);
+      const d=channel(shape,layout.coast);
+      const action=state.file?'':' data-depth-route="'+escape(path.key)+'" role="button" tabindex="0" aria-label="'+escape(title)+'"';
+      return '<g class="flat-depth-route'+(!primary?' is-hidden':'')+(faded?' is-muted':'')+'" data-channel-from="'+escape(path.from)+
+        '" data-channel-to="'+escape(path.to)+'" data-channel-primary="'+primary+'"'+action+
+        ' style="color:'+(depth!=null&&!faded?colors[depth]:'#637e86')+'"><title>'+escape(title)+'</title>'+
+        '<path class="channel-line" d="'+d+'"/><path class="channel-hit" d="'+d+'"/></g>';
+    }).join('');
+    const marker='<defs><marker id="channel-arrow" viewBox="0 0 7 8" refX="6.5" refY="4" markerWidth="6" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L6 4 L1 7" fill="none" stroke="#637e86" stroke-width="1.1"/></marker></defs>';
+    const terminalLabel=routes.some(path=>path.to===missing&&(!focus||focus.has(path.key)))?
+      '<g class="flat-depth-missing'+(focus?'':' is-hidden')+'"><rect x="'+layout.terminalX+'" y="'+(layout.terminalY-9)+'" width="82" height="18" rx="4"/><text x="'+(layout.terminalX+41)+'" y="'+(layout.terminalY+4)+'">无目标映射</text></g>':'';
+    return {lines:marker+lines,terminal:terminalLabel,composition};
+  }
+
+  function showComposition(host,composition,colors,names,{escape,select,close,selectFile,describe,showExecution,symbolProfile}){
     host.hidden=!composition;
     if(!composition){host.innerHTML='';return;}
-    const {title,totals,depth}=composition;
-    const size=totals.reduce((a,b)=>a+b,0);
-    const control=(count,level)=>' data-composition-level="'+level+'" aria-pressed="'+(depth===level)+'" title="'+escape(names[level])+' · '+count+'"';
-    const segment=(count,level)=>count?'<button'+control(count,level)+' style="flex:'+count+';background:'+colors[level]+'"></button>':'';
-    const breakdown=totals.map((count,level)=>'<button'+control(count,level)+(!count?' disabled':'')+'><i style="background:'+colors[level]+'"></i>'+escape(names[level].split(' ')[0])+' <b>'+count+'</b></button>').join('');
-    host.innerHTML='<div class="depth-panel-head"><div><h3>执行深度</h3><div class="depth-context" title="'+escape(title)+'">'+escape(title)+' · '+size+' 条执行</div></div><button id="depth-inspector-close" class="quiet" aria-label="关闭深度构成">×</button></div>'
-      +(size?'<div class="depth-composition">'+totals.map(segment).join('')+'</div>':'')+'<div class="depth-counts">'+breakdown+'</div>';
+    const {title,totals,depth,mapping,heading,file,files,evidence}=composition;
+    const total=bins=>bins.reduce((a,b)=>a+b,0);
+    const size=total(totals);
+    const swatch=level=>'<i style="--depth-color:'+colors[level]+'"></i>';
+    const control=(level,label)=>' data-composition-level="'+level+'" aria-pressed="'+(depth===level)+'" aria-label="'+escape(label)+'"';
+    function strip(bins,interactive){
+      const size=total(bins);
+      return '<span class="depth-composition'+(size?'':' is-empty')+'">'+bins.map((count,level)=>{
+        if(!count)return '';
+        const label=names[level]+' · '+count+' 条 · '+labels.format(count/size*100)+'%';
+        const style=' title="'+escape(label)+'" style="flex-grow:'+count+';--depth-color:'+colors[level]+'"';
+        return interactive?'<button type="button"'+style+control(level,label)+'></button>':
+          '<span'+style+(depth!=null&&depth!==level?' class="is-muted"':'')+'></span>';
+      }).join('')+'</span>';
+    }
+    const legend=totals.map((count,level)=>{
+      const label=names[level]+' · '+count+' 条';
+      return '<button type="button"'+control(level,label)+' title="'+escape(label)+'"'+(!count?' disabled':'')+'>'+
+        swatch(level)+escape(names[level].split(' ')[0])+'</button>';
+    }).join('');
+    const redLegend='<span class="depth-failure-key"><i'+(files?'':' class="is-outline"')+'></i>失败或错误</span>';
+    const fileRows=files&&files.map(({id,path,bins,failed})=>{
+      const name=path.split('/').at(-1);
+      const summary=bins.flatMap((n,i)=>n?[names[i]+' '+n+' 条']:[]).join(' · ')||'本范围无记录';
+      return '<button type="button" class="depth-file-row" data-depth-file="'+escape(id)+'" title="'+escape(path+'\n'+summary)+'" aria-label="'+escape(path+' · '+summary+(failed?' · 有失败或错误':''))+'">'+
+        '<span class="depth-file-name">'+escape(name)+'</span>'+strip(bins,false)+
+        '<span class="depth-file-status'+(failed?' is-failed':'')+'" aria-hidden="true"></span></button>';
+    }).join('');
+    host.innerHTML='<div class="depth-panel-head"><div><h3>执行深度</h3><div class="depth-context" title="'+escape(title)+'">'+escape(title)+'</div></div>'+
+      '<button type="button" id="depth-inspector-close" class="quiet" aria-label="关闭选择详情">×</button></div>'+
+      (size?strip(totals,true):'<p class="detail-note">当前范围内无执行记录。</p>')+
+      '<div class="depth-counts">'+legend+'</div>'+
+      (files?'<div class="depth-chart-heading"><strong>文件深度构成</strong>'+redLegend+'</div><div class="depth-file-chart">'+fileRows+'</div>':
+        file&&symbolProfile?'<div class="depth-symbol-chart"></div>':
+        size?'<div class="depth-chart-heading"><strong>pytest 重跑记录</strong>'+redLegend+'</div>'+
+          '<p class="depth-chart-note">每行一个测试，按执行顺序排列。</p>'+
+          '<div class="depth-executions"></div><div class="depth-execution-evidence" hidden></div>':'')+
+      (mapping.length?'<details class="depth-mapping-details"><summary>'+heading+' · '+mapping.length+'</summary>'+
+        '<div class="depth-mapping-head"><span>每次执行按目标数分摊</span><span>映射权重</span></div>'+
+        '<ul class="depth-mapping">'+mapping.map(({name,weight})=>'<li><span title="'+escape(name)+'">'+escape(name)+'</span><strong>'+
+        (weight<.01?'&lt;0.01':labels.format(weight))+'</strong></li>').join('')+'</ul></details>':'');
     host.querySelector('#depth-inspector-close').onclick=close;
-    host.querySelectorAll('button[data-composition-level]').forEach(b=>b.onclick=()=>select(Number(b.dataset.compositionLevel)));
+    host.querySelectorAll('[data-composition-level]').forEach(button=>button.onclick=()=>select(Number(button.dataset.compositionLevel)));
+    host.querySelectorAll('[data-depth-file]').forEach(button=>button.onclick=()=>selectFile(button.dataset.depthFile));
+    if(file&&symbolProfile){
+      const chart=host.querySelector('.depth-symbol-chart'),{rows}=symbolRows(composition,symbolProfile);
+      const added=lines=>lines.filter(([,line])=>line[0]==='+').length;
+      const items=rows.map(row=>{
+        const lines=row.changed?.flatMap(change=>change.lines)??[];
+        return {row,lines,plus:added(lines)};
+      });
+      const testMax=Math.max(1,...rows.map(row=>row.tests.size));
+      const editMax=Math.max(1,...items.map(item=>item.lines.length));
+      chart.innerHTML='<div class="depth-chart-heading"><strong>测试与改动</strong></div>'+
+        '<div class="symbol-axis"><span>↑ 测试数</span><span>↓ 增删行数</span></div>'+
+        (items.length?'<div class="symbol-plot"><div class="symbol-columns">'+items.map(({row,lines},index)=>{
+          const tests=row.tests.size,edit=lines.length;
+          const title='柱 '+(index+1)+' · 测试 '+tests+' · 增删 '+edit+' 行'+(row.changed&&!edit?' · 有文件写入':'');
+          return '<button type="button" class="symbol-column" data-symbol-row="'+index+'" aria-pressed="false" title="'+escape(title)+'" aria-label="'+escape(title)+'">'+
+            '<span class="symbol-half symbol-tests">'+(tests?'<span style="--bar-size:'+100*tests/testMax+'%">'+row.bins.map((count,level)=>count?
+              '<i style="flex-grow:'+count+';background:'+colors[level]+'"></i>':'').join('')+'</span>':'')+'</span>'+
+            '<span class="symbol-half symbol-edits">'+(edit?'<span style="--bar-size:'+100*edit/editMax+'%"></span>':'')+
+            (row.changed&&!edit?'<i class="symbol-write"></i>':'')+'</span></button>';
+        }).join('')+'</div></div>':'<p class="detail-note">当前范围无测试映射或改动。</p>')+
+        '<div class="symbol-axis"><span>上限 '+testMax+' 个测试项</span><span>下限 '+editMax+' 行</span></div>'+
+        (items.some(({row,lines})=>row.changed&&!lines.length)?'<div class="symbol-write-key"><i class="symbol-write"></i> 文件写入</div>':'')+
+        '<div class="depth-symbol-tests" hidden></div>';
+      const details=chart.querySelector('.depth-symbol-tests');
+      let active=null;
+      chart.querySelectorAll('[data-symbol-row]').forEach(button=>button.onclick=()=>{
+        const same=button===active;
+        active?.setAttribute('aria-pressed','false');
+        active=same?null:button;
+        details.hidden=same;
+        if(same)return;
+        button.setAttribute('aria-pressed','true');
+        const {row,lines,plus}=items[Number(button.dataset.symbolRow)],tests=[...row.tests.values()];
+        const patches=row.changed?.filter(change=>change.lines.length)??[];
+        details.innerHTML='<strong class="depth-symbol-label">'+escape(row.name)+'</strong>'+
+          (row.path?'<div class="detail-path">'+escape(row.path)+'</div>':'')+
+          '<p class="depth-chart-note">测试 '+tests.length+' 项 · '+(row.changed?'有修改':'无修改')+
+          (lines.length?' · +'+plus+' / −'+(lines.length-plus)+' 行':'')+'</p>'+
+          (patches.length?'<details class="depth-symbol-diffs" open><summary>代码改动 · '+patches.length+' 次</summary>'+
+            patches.map(({date,lines})=>'<div>'+escape(date)+'</div><pre>'+lines.map(([number,line])=>
+              '<span class="'+(line[0]==='+'?'is-added':'is-removed')+'">'+number+' '+escape(line)+'</span>').join('\n')+'</pre>').join('')+'</details>':'')+
+          (tests.length?'<details class="symbol-linked-tests"><summary>关联测试 · '+tests.length+'</summary>'+tests.map(row=>
+            '<button type="button" title="'+escape(describe(row))+'"><i style="--depth-color:'+colors[row.item.level??5]+'"></i>'+
+            escape(row.item.identity.split('::').slice(1).join('::')||row.item.identity)+
+            (failed(row)?'<span class="depth-file-status is-failed" title="有失败或错误"></span>':'')+'</button>').join('')+'</details>':'');
+        const evidence=document.createElement('div');
+        evidence.className='depth-execution-evidence';
+        details.querySelectorAll('.symbol-linked-tests>button').forEach((test,i)=>test.onclick=()=>{
+          test.after(evidence);
+          showExecution(evidence,tests[i]);
+        });
+      });
+      return;
+    }
+    if(files||!size)return;
+
+    const chart=host.querySelector('.depth-executions'),details=host.querySelector('.depth-execution-evidence');
+    const ordered=[...evidence].sort((a,b)=>a.run.time-b.run.time||a.run.order-b.run.order);
+    const histories=[...groupBy(ordered,row=>row.item.identity)].map(([identity,rows])=>{
+      const [file,...parts]=identity.split('::');
+      return {identity,file,name:parts.join('::')||file,rows,failed:rows.some(failed)};
+    }).sort((a,b)=>Number(b.failed)-Number(a.failed)||a.name.localeCompare(b.name));
+    const nameCounts=groupBy(histories,history=>history.name);
+    const failedHistories=histories.filter(history=>history.failed),pageSize=12;
+    let page=0,onlyFailures=false;
+    function draw(){
+      details.hidden=true;
+      details.replaceChildren();
+      chart.after(details);
+      const tests=onlyFailures?failedHistories:histories;
+      const start=page*pageSize,pageTests=tests.slice(start,start+pageSize),pages=Math.ceil(tests.length/pageSize);
+      const pageRows=pageTests.flatMap(test=>test.rows);
+      chart.innerHTML=(failedHistories.length||pages>1?'<div class="depth-chart-controls">'+
+          (failedHistories.length?'<label><input type="checkbox" class="depth-failures-only"'+(onlyFailures?' checked':'')+'>有失败或错误的测试 · '+failedHistories.length+'</label>':'')+
+          (pages>1?'<div role="group" aria-label="执行记录分页"><button type="button" data-depth-page="-1" aria-label="上一页"'+(!page?' disabled':'')+'>‹</button>'+
+          '<span>'+ (page+1)+' / '+pages+'</span><button type="button" data-depth-page="1" aria-label="下一页"'+(page+1===pages?' disabled':'')+'>›</button></div>':'')+'</div>':'')+
+        pageTests.map(test=>{
+          const name=test.name+(nameCounts.get(test.name).length>1?' · '+test.file.split('/').at(-1):'');
+          return '<div class="depth-execution-group" role="group" aria-label="'+escape(test.identity)+'">'+
+            '<div class="depth-test-heading"><span title="'+escape(test.identity)+'">'+escape(name)+'</span><span>'+test.rows.length+' 次</span></div>'+
+            '<div class="depth-cells">'+test.rows.map(row=>{
+              const level=row.item.level??5,label=escape(names[level]+' · '+describe(row));
+              const status=failed(row)?' is-failed':'';
+              return '<button type="button" class="depth-cell'+status+'" style="--depth-color:'+colors[level]+'" title="'+label+
+                '" aria-label="'+label+'" aria-pressed="false"></button>';
+            }).join('')+'</div></div>';
+        }).join('');
+      const cells=[...chart.querySelectorAll('.depth-cell')];
+      let selected=null;
+      cells.forEach((cell,i)=>cell.onclick=()=>{
+        selected?.setAttribute('aria-pressed','false');
+        cell.setAttribute('aria-pressed','true');
+        selected=cell;
+        cell.closest('.depth-execution-group').after(details);
+        details.hidden=false;
+        showExecution(details,pageRows[i]);
+      });
+      chart.querySelector('.depth-failures-only')?.addEventListener('change',event=>{
+        onlyFailures=event.target.checked;
+        page=0;
+        draw();
+        chart.querySelector('.depth-failures-only')?.focus();
+      });
+      chart.querySelectorAll('[data-depth-page]').forEach(button=>button.onclick=()=>{
+        const direction=button.dataset.depthPage;
+        page+=Number(direction);
+        draw();
+        (chart.querySelector('[data-depth-page="'+direction+'"]:enabled')??chart.querySelector('[data-depth-page]:enabled'))?.focus();
+      });
+    }
+    draw();
   }
 
-  root.MapDepthFlow={prepare,render,showComposition};
+  root.MapDepthFlow={prepare,geometry,clear,render,showComposition};
 })(globalThis);
+

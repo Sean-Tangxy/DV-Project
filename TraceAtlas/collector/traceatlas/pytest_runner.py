@@ -49,14 +49,15 @@ def run_pytest(store, args, *, python=None, timeout=None, session_id=None,
     identity = {"run_id": "run_" + uuid.uuid4().hex, "session_id": session_id,
                 "turn_id": turn_id, "tool_call_id": tool_call_id}
     interpreter = str(python or sys.executable)
-    argv = [interpreter, "-m", "pytest", "-p", "traceatlas.pytest_plugin", *args]
+    argv = [interpreter, "-m", "traceatlas.pytest_entry", *args]
     start = time.monotonic()
     store.emit("run.started", {"argv": argv, "cwd": str(store.project), "python": interpreter,
                                "selection_args": list(args), "launcher": "controlled"},
                source="pytest_runner", **identity)
     environment = os.environ.copy()
     environment.update(TRACEATLAS_PROJECT=str(store.project), TRACEATLAS_STATE=str(store.state),
-                       TRACEATLAS_IDS=json.dumps(identity), TRACEATLAS_LAUNCH_PARENT_PID=str(os.getpid()))
+                       TRACEATLAS_IDS=json.dumps(identity))
+    environment.pop("TRACEATLAS_PYTEST_ROOT_PID", None)
     environment["PYTHONPATH"] = os.pathsep.join(
         p for p in [str(Path(__file__).resolve().parent.parent), environment.get("PYTHONPATH")] if p)
     end = {"status": "launch_failed", "exit_code": None}
