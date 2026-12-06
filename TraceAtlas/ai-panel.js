@@ -13,14 +13,12 @@
   }
   const config=make('dialog',null,'integration-dialog');config.id='ai-dialog';
   config.innerHTML='<div class="dialog-heading"><h2>AI 接口设置</h2><button type="button" data-close>关闭</button></div><div class="dialog-content"><label for="ai-base">Base URL</label><input id="ai-base" value="https://api.opentech.top" spellcheck="false" autocomplete="off"><label for="ai-key">API Key</label><input id="ai-key" type="password" placeholder="sk-…" autocomplete="off"><div class="ai-field-row"><div><label for="ai-model">模型 API ID</label><input id="ai-model" list="ai-models" value="gpt-5.6-sol" autocomplete="off"><datalist id="ai-models"></datalist></div><div><label for="ai-protocol">协议</label><select id="ai-protocol"><option value="responses">Responses</option><option value="chat">Chat Completions</option></select></div></div><div class="ai-controls"><button id="ai-apply">应用设置</button><button id="ai-test">测试连接</button><button id="ai-model-list">模型列表</button><button id="ai-forget">清除密钥</button></div><output id="ai-config-status" role="status"></output><p class="ai-note">密钥只保留在本地服务内存，重启后需重新填写。测试连接会向所填站点发送简短请求。</p></div>';
-  const reader=make('dialog',null,'integration-dialog ai-reading-dialog');reader.innerHTML='<div class="dialog-heading"><h2>分析对话</h2><button type="button" data-close>关闭</button></div><div class="dialog-content" id="ai-expanded-thread"></div>';
   const preview=make('dialog',null,'integration-dialog');preview.innerHTML='<div class="dialog-heading"><h2>当前选区证据</h2><button type="button" data-close>关闭</button></div><div class="dialog-content"><pre id="ai-context-preview"></pre></div>';
-  preview.id='ai-context-dialog';document.body.append(config,reader,preview);
-  for(const dialog of [config,reader,preview])dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+  preview.id='ai-context-dialog';document.body.append(config,preview);
+  for(const dialog of [config,preview])dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   const topButton=make('button','AI 设置','quiet');topButton.id='ai-settings';$('review-reset').before(topButton);
   const panel=document.querySelector('.evolution-panel'),head=panel.querySelector('.head');
   head.querySelector('span').textContent='分析 Agent';
-  const expand=make('button','展开','quiet');expand.id='ai-expand';head.append(expand);
   const agent=panel.querySelector('.agent-body');agent.querySelector('small')?.remove();
   const threadHost=make('div',null,'ai-thread');threadHost.id='ai-thread';
   agent.insertBefore(threadHost,agent.querySelector('label[for="agent-input"]'));
@@ -31,10 +29,9 @@
   function ws(){const w=globalThis.researchWorkspace;if(!w)throw Error('数据正在载入');return w;}
   function sourceKey(){try{const w=ws();return w.key??w.model.data.project;}catch{return 'loading';}}
   function thread(key=sourceKey()){if(!conversations.has(key))conversations.set(key,[]);return conversations.get(key);}
-  function jump(kind,id){const w=ws();if(reader.open)reader.close();if(kind==='run'&&w.data.runById.has(id))w.selectRun(id);else if(kind==='file'&&w.model.files.has(id.toLowerCase()))w.selectFile(id.toLowerCase());else if(kind==='event'){const e=w.model.byId.get(id);if(e?.turn)w.selectTurn(e.turn);}else if(kind==='execution'){const r=w.data.runs.find(r=>r.items.some(i=>i.executionId===id||i.identity===id));if(r)w.selectRun(r.id);}}
+  function jump(kind,id){const w=ws();if(kind==='run'&&w.data.runById.has(id))w.selectRun(id);else if(kind==='file'&&w.model.files.has(id.toLowerCase()))w.selectFile(id.toLowerCase());else if(kind==='event'){const e=w.model.byId.get(id);if(e?.turn)w.selectTurn(e.turn);}else if(kind==='execution'){const r=w.data.runs.find(r=>r.items.some(i=>i.executionId===id||i.identity===id));if(r)w.selectRun(r.id);}}
   function message(m){const box=make('div',null,'ai-message');box.dataset.role=m.role;box.append(make('strong',m.role==='user'?'你':'分析 Agent'));box.append(m.role==='assistant'?AtlasAIAnswer.render(m.content,{jump}):make('p',m.content));if(m.receipt)box.append(make('small',m.receipt));return box;}
   function draw(){threadHost.replaceChildren();const items=thread();if(!items.length)threadHost.append(make('div','选择轮次、运行或文件后，结合证据提问。','ai-note'));for(const m of items)threadHost.append(message(m));threadHost.scrollTop=threadHost.scrollHeight;}
-  expand.onclick=()=>{const host=$('ai-expanded-thread');host.replaceChildren(...thread().map(message));reader.showModal();};
   function buildContext(){
     const w=ws(),{model:M,view:v,state:s}=w,agg=w.aggregate();
     const rows=agg.filtered,runIds=new Set(rows.map(x=>x.run.id));
