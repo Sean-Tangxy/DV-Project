@@ -6,7 +6,7 @@
   const browserTest=f=>f.side==='test' && /(?:^|\/)browser[_\-.]/i.test(f.path);
 
   function mapScope(M){
-    const files=new Map([...M.files].filter(([,f])=>!browserTest(f)));
+    const files=new Map(M.files);
     const references=M.references.filter(r=>files.has(r.source.toLowerCase())&&files.has(r.target.toLowerCase()));
     return {files,references};
   }

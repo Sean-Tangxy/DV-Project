@@ -226,7 +226,7 @@ def discover_codex_sidebar_projects(codex_home: Path | None = None) -> list[dict
     if not state_db.is_file():
         return []
     try:
-        conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+        conn = sqlite3.connect(state_db.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             rows = conn.execute(
                 "SELECT projects.name, project_roots.path FROM projects "
@@ -269,7 +269,7 @@ def discover_codex_workspaces(codex_home: Path | None = None) -> list[dict]:
     state_db = home / "state_5.sqlite"
     if state_db.is_file():
         try:
-            conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+            conn = sqlite3.connect(state_db.resolve().as_uri() + "?mode=ro", uri=True)
             for row in conn.execute("SELECT id, cwd, title, created_at, updated_at FROM threads"):
                 tid, raw_cwd, raw_title, c_at, u_at = row
                 if not tid or not raw_cwd or tid in seen_sessions:
@@ -337,7 +337,7 @@ def detect_cloud_tpp_hint(codex_home: Path | None = None) -> dict | None:
     if not catalog_db.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{catalog_db}?mode=ro", uri=True)
+        conn = sqlite3.connect(catalog_db.resolve().as_uri() + "?mode=ro", uri=True)
         row = conn.execute(
             "SELECT thread_id, display_title, source_updated_at, conversation_origin "
             "FROM local_thread_catalog "
@@ -557,8 +557,8 @@ def _sync_sqlite_threads(store, home: Path, existing_ids: set[str], synced_sessi
 
     ingested = 0
     try:
-        s_conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
-        h_conn = sqlite3.connect(f"file:{hist_db}?mode=ro", uri=True)
+        s_conn = sqlite3.connect(state_db.resolve().as_uri() + "?mode=ro", uri=True)
+        h_conn = sqlite3.connect(hist_db.resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         return 0
 

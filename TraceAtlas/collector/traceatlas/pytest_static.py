@@ -211,7 +211,7 @@ class StaticIndex:
         return list(refs.values())
 
 
-def analyze_test_file(test_path, source_text, project_files, *, test_version_id="static", engine_modules=(), conftest_text=None):
+def analyze_test_file(test_path, source_text, project_files, *, test_version_id="static", engine_modules=(), conftest_text=None, symbol_cache=None):
     """Analyze a Python test file against current workspace Python texts (`{path: (text, version_id, file_id)}`).
 
     Returns a list of discovered test definitions with static target mappings and D0-D4 depth info.
@@ -237,7 +237,14 @@ def analyze_test_file(test_path, source_text, project_files, *, test_version_id=
         if stem:
             product_module_roots.add(stem.split("/")[0])
             product_module_roots.add(stem.replace("/", "."))
-        parsed_targets[p] = (txt, vid, fid, symbols(p, txt, vid or "v0"))
+        cache_key = (p, vid, txt)
+        if symbol_cache is None:
+            positions = symbols(p, txt, vid or "v0")
+        else:
+            if cache_key not in symbol_cache:
+                symbol_cache[cache_key] = symbols(p, txt, vid or "v0")
+            positions = symbol_cache[cache_key]
+        parsed_targets[p] = (txt, vid, fid, positions)
 
     file_imports = _collect_imports(tree.body)
     available = set(project_files)
@@ -330,10 +337,19 @@ def analyze_test_file(test_path, source_text, project_files, *, test_version_id=
                 "hits": depth_info["hits"],
             })
 
+    unittest_bases = {"unittest.TestCase", "unittest.IsolatedAsyncioTestCase"}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "unittest":
+            unittest_bases.update(a.asname or a.name for a in node.names if a.name in {"TestCase", "IsolatedAsyncioTestCase"})
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "unittest":
+                    unittest_bases.update({(a.asname or a.name) + ".TestCase", (a.asname or a.name) + ".IsolatedAsyncioTestCase"})
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
             register(None, node)
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+        elif isinstance(node, ast.ClassDef) and (node.name.startswith("Test") or any(ast.unparse(b) in unittest_bases for b in node.bases)):
+            unittest_bases.add(node.name)
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
                     register(node, item)

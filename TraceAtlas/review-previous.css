@@ -182,3 +182,43 @@ main.research-grid{grid-template-rows:minmax(300px,1fr) minmax(180px,1fr) 155px}
 .review-top #review-session{min-width:0;flex:0 1 180px}
 #data-counts{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:700px){.dataset-controls{max-width:48%}.dataset-controls .review-select{max-width:50%}.review-top .wordmark span{display:none}}
+
+
+/* Full-height conversation panel and a split evidence / agent sidebar. */
+main.research-grid{
+  grid-template-rows:minmax(0,1fr) minmax(0,1fr) clamp(110px,14.5vh,155px);
+  grid-template-areas:"composition map inspector" "composition map evolution" "time time time";
+}
+.composition-panel .turn-body{padding:9px 12px;gap:3px}
+.composition-panel .cycle-rings{flex:1 0 240px;min-height:240px;max-height:520px;margin:10px 0}
+.composition-panel .turn-body:has(.turn-disclosure[open]) .cycle-rings{
+  flex:0 0 auto;height:clamp(240px,25vw,420px);
+}
+.inspector-panel .inspector-content{overscroll-behavior:contain}
+.evolution-panel .agent-body{overflow:auto;overscroll-behavior:contain;padding:10px 12px;gap:6px}
+.evolution-panel .agent-body textarea{min-height:64px}
+.inspector-collapsed main.research-grid{
+  grid-template-columns:minmax(285px,25%) minmax(0,1fr) minmax(250px,21%);
+}
+.inspector-collapsed .inspector-panel>.head{padding:7px 10px}
+@media(max-height:800px){
+  main.research-grid{grid-template-rows:minmax(0,1fr) minmax(0,1fr) 120px}
+  .composition-panel .cycle-rings{flex-basis:210px;min-height:210px;margin:5px 0}
+  .composition-panel .turn-body:has(.turn-disclosure[open]) .cycle-rings{height:240px}
+}
+@media(max-width:1150px){
+  main.research-grid,.inspector-collapsed main.research-grid{
+    grid-template-columns:260px minmax(0,1fr) 235px;
+  }
+}
+@media(max-width:860px){
+  main.research-grid,.inspector-collapsed main.research-grid{
+    grid-template-columns:minmax(210px,27%) minmax(0,1fr) minmax(190px,25%);
+    grid-template-areas:"composition map inspector" "composition map evolution" "time time time";
+  }
+  .research-grid .inspector-panel{
+    position:static!important;inset:auto;width:auto;z-index:auto;box-shadow:none!important;
+  }
+  .composition-panel .cycle-rings{flex-basis:180px;min-height:180px}
+  .research-grid .head h2{font-size:10px}
+}

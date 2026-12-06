@@ -1,0 +1,74 @@
+/* Analysis companion for the current UI. API keys remain in server memory. */
+(() => {
+  'use strict';
+  const $=id=>document.getElementById(id),make=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
+  const token=document.querySelector('meta[name="traceatlas-workspace-token"]')?.content??'';
+  const online=/^[A-Za-z0-9_-]{32,}$/.test(token)&&/^https?:$/.test(location.protocol);
+  const conversations=new Map();let busy=false;
+  async function request(path,body){
+    if(!online)throw Error('请通过 Start TraceAtlas.cmd 启动本地服务后使用 AI。');
+    const r=await fetch(path,{method:body===undefined?'GET':'POST',headers:{'X-TraceAtlas-Token':token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
+    let data;try{data=await r.json();}catch{throw Error('服务未返回有效数据，请重启本地服务。');}
+    if(!r.ok)throw Error(data.error??'请求失败');return data;
+  }
+  const config=make('dialog',null,'integration-dialog');config.id='ai-dialog';
+  config.innerHTML='<div class="dialog-heading"><h2>AI 接口设置</h2><button type="button" data-close>关闭</button></div><div class="dialog-content"><label for="ai-base">Base URL</label><input id="ai-base" value="https://api.opentech.top" spellcheck="false" autocomplete="off"><label for="ai-key">API Key</label><input id="ai-key" type="password" placeholder="sk-…" autocomplete="off"><div class="ai-field-row"><div><label for="ai-model">模型 API ID</label><input id="ai-model" list="ai-models" value="gpt-5.6-sol" autocomplete="off"><datalist id="ai-models"></datalist></div><div><label for="ai-protocol">协议</label><select id="ai-protocol"><option value="responses">Responses</option><option value="chat">Chat Completions</option></select></div></div><div class="ai-controls"><button id="ai-apply">应用设置</button><button id="ai-test">测试连接</button><button id="ai-model-list">模型列表</button><button id="ai-forget">清除密钥</button></div><output id="ai-config-status" role="status"></output><p class="ai-note">密钥只保留在本地服务内存，重启后需重新填写。测试连接会向所填站点发送简短请求。</p></div>';
+  const reader=make('dialog',null,'integration-dialog ai-reading-dialog');reader.innerHTML='<div class="dialog-heading"><h2>分析对话</h2><button type="button" data-close>关闭</button></div><div class="dialog-content" id="ai-expanded-thread"></div>';
+  const preview=make('dialog',null,'integration-dialog');preview.innerHTML='<div class="dialog-heading"><h2>当前选区证据</h2><button type="button" data-close>关闭</button></div><div class="dialog-content"><pre id="ai-context-preview"></pre></div>';
+  preview.id='ai-context-dialog';document.body.append(config,reader,preview);
+  for(const dialog of [config,reader,preview])dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+  const topButton=make('button','AI 设置','quiet');topButton.id='ai-settings';$('review-reset').before(topButton);
+  const panel=document.querySelector('.evolution-panel'),head=panel.querySelector('.head');
+  head.querySelector('span').textContent='分析 Agent';
+  const expand=make('button','展开','quiet');expand.id='ai-expand';head.append(expand);
+  const agent=panel.querySelector('.agent-body');agent.querySelector('small')?.remove();
+  const threadHost=make('div',null,'ai-thread');threadHost.id='ai-thread';
+  agent.insertBefore(threadHost,agent.querySelector('label[for="agent-input"]'));
+  const controls=make('div',null,'ai-controls');
+  for(const [id,label] of [['ai-preview','查看证据'],['ai-clear','清空'],['ai-send','分析选区']]){const b=make('button',label);b.id=id;controls.append(b);}
+  const status=make('div',online?'先在顶部 AI 设置中配置接口。':'本地服务未连接；可查看历史对话。','ai-note');status.id='ai-status';status.setAttribute('role','status');
+  agent.append(controls,status);$('agent-input').placeholder='针对当前轮次、运行或文件提问…';
+  function ws(){const w=globalThis.researchWorkspace;if(!w)throw Error('数据正在载入');return w;}
+  function sourceKey(){try{const w=ws();return w.key??w.model.data.project;}catch{return 'loading';}}
+  function thread(key=sourceKey()){if(!conversations.has(key))conversations.set(key,[]);return conversations.get(key);}
+  function jump(kind,id){const w=ws();if(reader.open)reader.close();if(kind==='run'&&w.data.runById.has(id))w.selectRun(id);else if(kind==='file'&&w.model.files.has(id.toLowerCase()))w.selectFile(id.toLowerCase());else if(kind==='event'){const e=w.model.byId.get(id);if(e?.turn)w.selectTurn(e.turn);}else if(kind==='execution'){const r=w.data.runs.find(r=>r.items.some(i=>i.executionId===id||i.identity===id));if(r)w.selectRun(r.id);}}
+  function message(m){const box=make('div',null,'ai-message');box.dataset.role=m.role;box.append(make('strong',m.role==='user'?'你':'分析 Agent'));box.append(m.role==='assistant'?AtlasAIAnswer.render(m.content,{jump}):make('p',m.content));if(m.receipt)box.append(make('small',m.receipt));return box;}
+  function draw(){threadHost.replaceChildren();const items=thread();if(!items.length)threadHost.append(make('div','选择轮次、运行或文件后，结合证据提问。','ai-note'));for(const m of items)threadHost.append(message(m));threadHost.scrollTop=threadHost.scrollHeight;}
+  expand.onclick=()=>{const host=$('ai-expanded-thread');host.replaceChildren(...thread().map(message));reader.showModal();};
+  function buildContext(){
+    const w=ws(),{model:M,view:v,state:s}=w,agg=w.aggregate();
+    const rows=agg.filtered,runIds=new Set(rows.map(x=>x.run.id));
+    const runs=s.file?agg.selected.filter(r=>runIds.has(r.id)):agg.selected;
+    const turns=new Set(v.turn?[v.turn]:runs.map(r=>r.turn));
+    const events=M.events.filter(e=>turns.has(e.turn??e.id.split(':')[0])&&(v.session==='all'||e.session===v.session));
+    const paths=new Set(s.file?[M.files.get(s.file)?.path??s.file]:rows.slice(0,40).flatMap(({item:i})=>[i.file,...Object.keys(i.targets)]).filter(Boolean));
+    return {schema:'traceatlas-analysis-context/2',project:M.data.project,source:w.key,scope:{session:v.session,turn:v.turn,runs:v.runIds,file:s.file,time_range:v.range.map(t=>new Date(t).toISOString()),cutoff:new Date(v.clock).toISOString()},
+      totals:{runs:runs.length,items:rows.length,summary_only:runs.reduce((n,r)=>n+r.missing,0)},
+      runs:runs.slice(0,20).map(r=>({id:r.id,unit:r.unit,runner:r.runner,status:r.status,outcomes:r.reported,summary_only:r.missing,version_basis:r.version_basis,command:VerificationModel.text(M.byId.get(r.event)?.input).slice(0,1200),output:VerificationModel.text(M.byId.get(r.event)?.output).slice(0,1500)})),
+      items:rows.slice(0,50).map(({run:r,item:i})=>({identity:i.identity,run_id:r.id,file:i.file,result:i.result,depth:i.level,target_basis:i.target_basis,targets:i.targets,version:i.version,version_basis:i.version_basis})),
+      files:[...paths].slice(0,8).map(path=>({path,source_snapshot:M.data.testSources?.[path]?.text?.slice(0,3000)??null})),
+      messages:events.filter(e=>['userMessage','agentMessage'].includes(e.type)).slice(-6).map(e=>({id:e.id,role:e.type,text:VerificationModel.text(e.input??e.output).slice(0,1800)})),
+      edits:events.filter(e=>e.type==='fileChange').slice(-12).map(e=>({id:e.id,time:e.time,files:e.files.filter(f=>!s.file||f.path.toLowerCase()===s.file).slice(0,6).map(f=>({path:f.path,diff:(f.diff??'').slice(0,600)}))})),
+      truncation:{omitted_runs:Math.max(0,runs.length-20),omitted_items:Math.max(0,rows.length-50)},evidence_policy:'输出结果、源码推断和动态覆盖必须区分；未知不是失败；当前快照不能确认历史版本。'};
+  }
+  async function openConfig(){config.showModal();try{const c=await request('/api/ai/config');$('ai-base').value=c.base_url;$('ai-model').value=c.model;$('ai-protocol').value=c.protocol;$('ai-key').value='';$('ai-key').placeholder=c.has_key?'已设置；输入可替换':'sk-…';$('ai-config-status').textContent=c.has_key?'接口已配置；可测试连接。':'尚未配置密钥。';}catch(e){$('ai-config-status').textContent=e.message;}}
+  topButton.onclick=openConfig;
+  async function configure(){const c=await request('/api/ai/config',{base_url:$('ai-base').value,api_key:$('ai-key').value,model:$('ai-model').value,protocol:$('ai-protocol').value});$('ai-key').value='';$('ai-key').placeholder=c.has_key?'已设置；输入可替换':'sk-…';return c;}
+  async function action(kind){const buttons=[...config.querySelectorAll('.ai-controls button')];buttons.forEach(b=>b.disabled=true);$('ai-config-status').textContent='处理中…';try{await configure();if(kind==='test'){const r=await request('/api/ai/chat',{prompt:'只回复：连接成功',context:{purpose:'connection_test'},history:[]});$('ai-config-status').textContent='连接成功 · '+r.model+' · '+r.elapsed+' s\n'+r.answer;}else if(kind==='models'){const r=await request('/api/ai/models',{});$('ai-models').replaceChildren(...r.models.map(id=>{const n=make('option');n.value=id;return n;}));$('ai-config-status').textContent='读取到 '+r.models.length+' 个模型，请在模型框选择。';}else {$('ai-config-status').textContent='已应用；密钥仅保留在本地服务内存。';status.textContent='已配置接口，可分析当前选区。';}}catch(e){$('ai-config-status').textContent=e.message;}finally{buttons.forEach(b=>b.disabled=false);}}
+  $('ai-apply').onclick=()=>action('apply');$('ai-test').onclick=()=>action('test');$('ai-model-list').onclick=()=>action('models');
+  $('ai-forget').onclick=async()=>{try{await request('/api/ai/config',{clear_key:true});$('ai-key').value='';$('ai-key').placeholder='sk-…';$('ai-config-status').textContent='密钥已清除。';status.textContent='尚未配置密钥。';}catch(e){$('ai-config-status').textContent=e.message;}};
+  $('ai-preview').onclick=()=>{try{$('ai-context-preview').textContent=JSON.stringify(buildContext(),null,2);preview.showModal();}catch(e){status.textContent=e.message;}};
+  $('ai-clear').onclick=()=>{if(!busy){conversations.set(sourceKey(),[]);draw();}};
+  $('ai-send').onclick=async()=>{
+    if(busy)return;let context,key,prompt=$('agent-input').value.trim();
+    if(!prompt){prompt='这些验证具体检查了什么？结果支持哪些结论，还有哪些证据缺口？';}
+    try{context=buildContext();key=sourceKey();}catch(e){status.textContent=e.message;return;}
+    const items=thread(key),history=items.slice(-6).map(m=>({role:m.role,content:(m.scope?'[对应选区 '+JSON.stringify(m.scope)+']\n':'')+m.content}));
+    busy=true;$('ai-send').disabled=true;status.textContent='正在分析当前选区…';items.push({role:'user',content:prompt,scope:context.scope});draw();
+    try{const r=await request('/api/ai/chat',{prompt,context,history});items.push({role:'assistant',content:r.answer,scope:context.scope,receipt:r.model+' · '+r.elapsed+' s'});if(key===sourceKey()){$('agent-input').value='';status.textContent='分析完成。';}}
+    catch(e){status.textContent=e.message;}finally{busy=false;$('ai-send').disabled=false;if(key===sourceKey())draw();}
+  };
+  new MutationObserver(()=>{draw();}).observe($('review-session'),{childList:true});
+  draw();
+  globalThis.TraceAtlasAI={buildContext,openConfig};
+})();
