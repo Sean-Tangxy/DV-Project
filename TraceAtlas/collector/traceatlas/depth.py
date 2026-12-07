@@ -42,7 +42,7 @@ ENGINE_MODULES = {
 }
 ENGINE_CALLS = {
     "TestClient", "AsyncClient", "ThreadingHTTPServer", "HTTPServer",
-    "create_engine", "Sts2CliAdapter",
+    "create_engine",
 }
 
 STATIC_CALLS = {

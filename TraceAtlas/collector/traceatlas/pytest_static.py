@@ -24,11 +24,17 @@ def resolve_module_path(module, level, caller_path, available_paths):
                 candidates.extend((rel + ".py", rel + "/__init__.py"))
     elif module:
         rel = module.replace(".", "/")
-        for root_prefix in ("", "src/", "lib/", "app/"):
-            candidates.extend((root_prefix + rel + ".py", root_prefix + rel + "/__init__.py"))
-        if base_parts:
-            local_rel = "/".join([*base_parts, *module.split(".")])
-            candidates.extend((local_rel + ".py", local_rel + "/__init__.py"))
+        # Resolve within the nearest enclosing source root. A monorepo's root
+        # need not be Python's import root; never pick the first global suffix.
+        for depth in range(len(base_parts), -1, -1):
+            scope = "/".join(base_parts[:depth])
+            prefix = scope + "/" if scope else ""
+            local = []
+            for root_prefix in ("", "src/", "lib/", "app/"):
+                local.extend((prefix + root_prefix + rel + ".py", prefix + root_prefix + rel + "/__init__.py"))
+            hits = [p for p in dict.fromkeys(local) if p in available_paths and p != caller_path]
+            if hits:
+                return hits[0] if len(hits) == 1 else None
     hits = [p for p in dict.fromkeys(candidates) if p in available_paths and p != caller_path]
     return hits[0] if len(hits) == 1 else None
 

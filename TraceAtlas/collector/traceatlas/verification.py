@@ -24,7 +24,16 @@ SOURCE_SUFFIXES = {".py", ".cs", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", "
 
 def is_test_path(path: str) -> bool:
     path = path.replace("\\", "/")
-    return PurePosixPath(path).name.lower() == "conftest.py" or bool(TEST_PATH.search(path))
+    file = PurePosixPath(path)
+    if any(p.lower() in {"test", "tests", "__tests__"} for p in file.parts[:-1]):
+        return file.suffix.lower() in SOURCE_SUFFIXES | {".cjs", ".mjs", ".sh", ".ps1"}
+    if file.suffix.lower() == ".py":
+        return file.name == "conftest.py" or file.name.startswith("test_") or file.name.endswith("_test.py") or bool(re.match(r"(?:verify|audit|probe)_", file.name))
+    if file.suffix.lower() in {".js", ".jsx", ".ts", ".tsx", ".cjs", ".mjs"}:
+        return bool(re.search(r"\.(?:test|spec)\.", file.name, re.I))
+    if file.suffix.lower() in {".cs", ".java"}:
+        return bool(re.search(r"(?:Tests?|Verification|Audit|Probe)\.", file.name))
+    return False
 
 
 def command_segments(command: str) -> list[list[str]]:

@@ -94,6 +94,21 @@
     const A=new Set(a.items.map(i=>i.identity)),B=new Set(b.items.map(i=>i.identity));
     return {a:[...A].filter(i=>!B.has(i)),both:[...A].filter(i=>B.has(i)),b:[...B].filter(i=>!A.has(i))};
   }
-  root.ReviewData={build,scoped,inRange,matchesFile,matches,aggregate,mapStats,sets,tierNames};
+  function sourceStats(data,view,ctx){
+    const {M,eventIndex}=ctx,info=ctx.mapCutoffInfo(),sourceRefs=TestEvidence.refs(M,info,eventIndex,view.session).map(edge=>({...edge,evidence:edge.evidence.filter(ev=>ev.type!=='dynamic_coverage')})).filter(edge=>edge.evidence.length),
+      snapshot=TestEvidence.metrics({...M,mapScope:{...M.mapScope,references:sourceRefs}},info,eventIndex,view.session),rows=[];
+    for(const s of snapshot.stats.values())if(s.file.side==='test'){
+      const targets={};
+      for(const edge of snapshot.activeRefs)if(edge.source.toLowerCase()===s.file.path.toLowerCase()&&snapshot.stats.get(edge.target.toLowerCase())?.file.side==='product'){
+        const ev=edge.evidence[0];targets[edge.target]=[ev?.fragmentLine??1,ev?.symbol??'源码引用'];
+      }
+      if(!Object.keys(targets).length)continue;
+      s.histogram[s.depth.level??5]=s.count;s.sum=s.count*(s.depth.level??0);
+      const item={identity:s.file.path+'::源码引用',file:s.file.path,targets,level:s.depth.level,result:'unknown',tier:'source_inferred',target_basis:'static_reference',version_basis:'snapshot_candidate',unit:'source'};
+      rows.push({run:{id:'source:'+s.file.path,unit:'source',time:view.clock,items:[item]},item});
+    }
+    return {...snapshot,sourceOnly:true,aggregate:{rows,filtered:rows,selected:[],scope:[],missing:0,outside:0},ceiling:Math.max(1,...[...snapshot.stats.values()].map(s=>s.sum)),round:false};
+  }
+  root.ReviewData={build,scoped,inRange,matchesFile,matches,aggregate,mapStats,sourceStats,sets,tierNames};
 })(globalThis);
 

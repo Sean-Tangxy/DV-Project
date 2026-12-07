@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   const labels=['D0 源码／静态','D1 本地逻辑','D2 替身／进程','D3 真实引擎','D4 界面交互'];
-  const testPath=p=>/(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|(?:^|[\/_.-])(?:test|verify|audit|probe)[_.-]|(?:Test|Verification|Audit|Probe)(?:[A-Z_.]|$)|\.(?:test|spec)\./.test(p);
+  const testPath=p=>/(?:^|\/)(?:tests?|__tests__)(?:\/|$)/i.test(p)&&/\.(?:py|cs|java|js|jsx|ts|tsx|cjs|mjs|sh|ps1)$/i.test(p)||/(?:^|\/)(?:conftest\.py|test_[^/]+\.py|[^/]+_test\.py|(?:verify|audit|probe)_[^/]+\.py)$/.test(p)||/\.(?:test|spec)\.(?:[cm]?js|[jt]sx?)$/i.test(p)||/(?:Tests?|Verification|Audit|Probe)\.(?:cs|java)$/.test(p);
   const browserTest=f=>f.side==='test' && /(?:^|\/)browser[_\-.]/i.test(f.path);
 
   function mapScope(M){
@@ -34,7 +34,7 @@
     const has=(rule)=>{const line=lines.find(x=>rule.test(x));if(line)hits.push(line.slice(0,240));return !!line;};
     const assertion=has(/\bassert\b|\bAssert\.|\bexpect\s*\(|pytest\.raises|\bRequire\s*\(/);
     const mock=has(/monkeypatch\.|MagicMock\s*\(|mock\.patch|\b(?:Fake|Stub|Dummy)\w*\s*\(|class\s+(?:Fake|Stub|Dummy)\w*/);
-    const engine=has(/(?:Sts2CliAdapter|UnityEngine|Godot|SceneTree|EditorSceneManager|SceneManager|PlayModeTest|UnityTest)\b/);
+    const engine=has(/(?:UnityEngine|Godot|SceneTree|EditorSceneManager|SceneManager|PlayModeTest|UnityTest)\b/);
     const action=has(/\.(?:start|action|load_save|import_combat_snapshot|restore_combat_snapshot|LoadScene|OpenScene|Instantiate)\s*\(|\[UnityTest\]/);
     const ui=has(/(?:page|browser|driver)\.(?:goto|click|locator|find_element|new_page|newPage)\s*\(/);
     const process=has(/subprocess\.(?:Popen|run|check_output)\s*\(|new\s+Process\b|proc\.stdin/);
@@ -80,7 +80,7 @@
     return observations.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)).at(-1)??{level:null,reason:'当前时间无可用测试源码',hits:[]};
   }
   function refs(M,info,eventIndex,session){
-    return (M.mapScope?.references??M.references).map(r=>({...r,evidence:r.evidence.filter(ev=>ev.event?(eventIndex.get(ev.event)??Infinity)<=info.index&&(session==='all'||M.byId.get(ev.event)?.session===session):session==='all'&&Date.parse(ev.at)<=Date.parse(info.event?.time))})).filter(r=>r.evidence.length);
+    return (M.mapScope?.references??M.references).map(r=>({...r,evidence:r.evidence.filter(ev=>ev.event?(eventIndex.get(ev.event)??Infinity)<=info.index&&(session==='all'||M.byId.get(ev.event)?.session===session):(session==='all'||M.data.sharedWorkspace)&&Date.parse(ev.at)<=Date.parse(info.event?.time))})).filter(r=>r.evidence.length);
   }
   function metrics(M,info,eventIndex,session='all'){
     const visible=new Map([...(M.mapScope?.files??M.files)].filter(([,f])=>present(M,f,info,eventIndex,session)));

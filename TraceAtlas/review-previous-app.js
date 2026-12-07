@@ -18,7 +18,11 @@
   let mapSnapshot=null,renderScope=null,depthComposition=null,depthScope='',playing=null,playbackGeneration=0;
   let manualTurn=null,anchorKey=null,turnOptionsKey=null,timelineBase=null,scopeCache=null;
 
-  const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,mapMode:'depth-flat'};
+  const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,mapMode:'depth-flat',evidenceMode:'execution'};
+  const evidenceChoice=document.createElement('select');evidenceChoice.id='map-evidence';evidenceChoice.setAttribute('aria-label','文件关联依据');
+  evidenceChoice.innerHTML='<option value="execution">执行关联</option><option value="source">源码引用</option>';
+  document.querySelector('.map-panel .map-modes').before(evidenceChoice);
+  evidenceChoice.onchange=()=>{stop();state.evidenceMode=evidenceChoice.value;state.mapBox=null;scopeCache=null;rebuildFlatHistory();clearDepth();render();};
   const view={session:'all',range:[0,1000],runIds:[],turn:null,cumulative:false,playMode:'turn',claim:null,level:null,basis:null,item:null,pin:null,clock:1000};
 
   const completionOrder=(a,b)=>a.end-b.end||a.start-b.start;
@@ -48,12 +52,22 @@
   const turnKey=e=>e.turn||e.id.split(':')[0];
   const runTurn=r=>r.event&&M.byId.has(r.event)?turnKey(M.byId.get(r.event)):r.turn;
 
+  function rebuildFlatHistory(){
+    flatHistory=(()=>{
+      const fullView={...view,session:'all',range:[data.min,data.max],runIds:[],turn:null,claim:null,clock:data.max};
+      const fullCutoff=()=>({index:Math.max(0,chronological.length-1),event:{time:new Date(data.max).toISOString()},seq:chronological,cursor:Math.max(0,chronological.length-1),label:time(data.max)});
+      const context={M,eventIndex,mapCutoffInfo:fullCutoff};
+      const snapshot=state.evidenceMode==='source'?ReviewData.sourceStats(data,fullView,context):ReviewData.mapStats(data,fullView,context);
+      const groups=new Set([...snapshot.stats.values()].filter(entry=>M.data.sharedWorkspace||entry.count>0).map(entry=>entry.file.atlasGroup));
+      return {groups,routes:root.MapDepthFlow.prepare(snapshot.aggregate.rows,snapshot.stats).routes};
+    })();
+  }
   function ctx(){return {M,state,mapSignature:JSON.stringify([datasetKey,activeBundle?.activeSubdir??'',view]),render,selectFile,selectDepth,stopMapPlayback:stop,mapCutoffInfo:info,eventIndex,depthCeiling,mapCutoff:()=>info().index,mapDate:()=>time(view.clock),chronological,flatHistory};}
   function stop(){if(playing)clearTimeout(playing);playing=null;playbackGeneration++;$('map-play').textContent='▷';$('map-play').setAttribute('aria-label','开始播放');$('map-play').setAttribute('aria-pressed','false');}
 
   root.PytestDepth={update(context){
-    if(!data||data.unit!=='instance')return null;
-    if(!mapSnapshot)mapSnapshot=ReviewData.mapStats(data,view,context,renderScope);
+    if(!data)return null;
+    if(!mapSnapshot)mapSnapshot=state.evidenceMode==='source'?ReviewData.sourceStats(data,view,context):ReviewData.mapStats(data,view,context,renderScope);
     return mapSnapshot;
   }};
 
@@ -157,7 +171,7 @@
       $('clear-selection').hidden=false;
     }
     if(view.cumulative){$('scope-label').textContent='累积 · '+time(view.range[0])+' — '+time(view.clock)+' · '+view.runIds.length+' 次运行';$('unit-label').textContent='单位：'+units+' · 截至当前轮';}
-    const metricsKey=JSON.stringify([scopeKey,view.clock,view.level,view.basis,view.item]);
+    const metricsKey=JSON.stringify([scopeKey,state.evidenceMode,view.clock,view.level,view.basis,view.item]);
     if(scopeCache?.key!==metricsKey)scopeCache={key:metricsKey,aggregation:ReviewData.aggregate(data,view),snapshot:null};
     renderScope=scopeCache.aggregation;mapSnapshot=scopeCache.snapshot;
     const agg=state.file?active():renderScope;renderTurn();renderAgent();renderTimeline();
@@ -179,8 +193,8 @@
       return;
     }
     const composition=TestMapView.render(context);
-    const metrics={depth:'柱高：条目深度和（辅助量）','depth-flat':'面积：相对条目数 · 颜色：深度 · 航道：文件关联（静态／动态见详情）'};
-    $('map-metric-caption').textContent=data.unit==='instance'?(view.cumulative?'累积至当前轮 · '+view.runIds.length+' 次运行':view.turn?'当前轮次 · '+view.runIds.length+' 次运行':view.runIds.length?'当前运行':'当前时段')+' · '+(metrics[state.mapMode]??'颜色：源码层级'):'源码引用 · 不代表执行覆盖';
+    const source=state.evidenceMode==='source';
+    $('map-metric-caption').textContent=source?'源码引用候选 · 大小：不同关联文件数 · 颜色：源码深度 · 带宽：关联权重':'执行关联 · 大小：关联条目数 · 颜色：深度构成 · 带宽：关联权重';
     return composition;
   }
 
@@ -454,6 +468,7 @@
     return html;
   }
   function executionLabel({run,item}){
+    if(run.unit==='source')return item.identity+' · 源码引用候选，不证明已执行';
     return item.identity+' · '+(cycleLabel(run.id)??runLabel(run))+' · '+time(run.time)+' · '+(resultNames[item.result]??item.result);
   }
 
@@ -511,6 +526,9 @@
   }
 
   function showExecution(host,{run,item}){
+    if(run.unit==='source'){
+      host.innerHTML='<div class="detail-path">'+E(item.file)+'</div><p class="detail-note">源码引用候选；不证明执行或覆盖。</p>'+instanceSource(item);bindFiles(host);return;
+    }
     host.innerHTML='<div class="detail-path">'+E(item.identity)+'</div><div class="detail-meta">'+
       E([cycleLabel(run.id),runLabel(run),time(run.time),resultNames[item.result]??item.result,tierNames[item.tier]??item.tier].filter(Boolean).join(' · '))+
       '</div>'+instanceSource(item);
@@ -544,6 +562,8 @@
     M.mapScope=TestEvidence.mapScope(M);
     depthCeiling=TestEvidence.depthCeiling(M.mapScope);
     data=ReviewData.build(M,bundle.pytestDepth??null);
+    if(!preserveState)state.evidenceMode=data.runs.some(r=>r.items.some(i=>i.file&&Object.keys(i.targets).length))?'execution':'source';
+    evidenceChoice.value=state.evidenceMode;
     if(!Number.isFinite(data.min)){const now=Date.now();data.min=now-1000;data.max=now;}
     if(data.max<=data.min)data.max=data.min+1000;
 
@@ -596,13 +616,7 @@
 
     [...turnMap.values()].filter(t=>t.kind==='effective').sort(completionOrder).forEach((turn,i)=>{turn.mergedNumber=i+1;});
 
-    flatHistory=data.unit==='instance'&&(()=>{
-      const fullView={...view,session:'all',range:[data.min,data.max],runIds:[],turn:null,claim:null,clock:data.max};
-      const fullCutoff=()=>({index:Math.max(0,chronological.length-1),event:{time:new Date(data.max).toISOString()},seq:chronological,cursor:Math.max(0,chronological.length-1),label:time(data.max)});
-      const snapshot=ReviewData.mapStats(data,fullView,{M,eventIndex,mapCutoffInfo:fullCutoff});
-      const groups=new Set([...snapshot.stats.values()].filter(entry=>M.data.sharedWorkspace||entry.count>0).map(entry=>entry.file.atlasGroup));
-      return {groups,routes:root.MapDepthFlow.prepare(snapshot.aggregate.rows,snapshot.stats).routes};
-    })();
+    rebuildFlatHistory();
 
     const sessionEl=$('review-session');
     const canImportChat=datasetKey.startsWith('ws:')&&Boolean(root.TraceAtlasOnline?.importChatDialog);

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 import stat
 import time
+import subprocess
 from functools import lru_cache
 
 from .store import uid, utcnow, publish, encode
@@ -59,6 +60,26 @@ def generated_dirs(store, cfg=None):
     return _generated_dirs(str(store.project), stamp)
 
 
+@lru_cache(maxsize=24)
+def _git_ignored(root, bucket):
+    """Let Git interpret ignore rules (including negations and nested rules)."""
+    try:
+        result = subprocess.run(["git", "-C", root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+                                capture_output=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode:
+            return ()
+        return tuple(p.decode("utf-8", "replace") for p in result.stdout.split(b"\0") if p)
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+
+
+def ignored_paths(store, cfg=None):
+    cfg = settings(store) if cfg is None else cfg
+    if cfg.get("respect_gitignore", True) is False:
+        return ()
+    return cfg.get("_git_ignored") if "_git_ignored" in cfg else _git_ignored(str(store.project), int(time.monotonic() // 10))
+
+
 def allowed(store, rel, cfg=None):
     p=Path(rel)
     if p.is_absolute() or not p.parts or ".." in p.parts or p==Path("."):
@@ -69,6 +90,9 @@ def allowed(store, rel, cfg=None):
     if any(part.casefold() in SKIP_DIRS for part in p.parts):
         return False
     cfg=settings(store) if cfg is None else cfg
+    relpath = p.as_posix()
+    if any(relpath == entry.rstrip("/") or entry.endswith("/") and relpath.startswith(entry) for entry in ignored_paths(store, cfg)):
+        return False
     outputs = generated_dirs(store, cfg)
     if any(part.casefold() in outputs for part in p.parts[:-1]):
         return False
@@ -112,7 +136,7 @@ def walk(store, onerror=None, *, cfg=None):
             onerror(error)
         return
     cfg=settings(store) if cfg is None else cfg
-    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg))}
+    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg)), "_git_ignored": ignored_paths(store, cfg)}
     def eligible(base, relative):
         if not allowed(store, relative, cfg):
             return False
@@ -412,7 +436,7 @@ def scan(store, *, inventory=None, notified=(), progress=None, cancelled=None,
         known=set(heads)
         initialized=db.execute("SELECT 1 FROM events WHERE event_type='project.baseline' LIMIT 1").fetchone() is not None
     cfg=settings(store)
-    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg))}
+    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg)), "_git_ignored": ignored_paths(store, cfg)}
     policy_sig=hashlib.sha256(encode([cfg,sorted(SKIP_DIRS),SKIP_FILES]).encode("utf-8")).hexdigest()
     cache_path=store.state/"scan_cache.json"
     try:

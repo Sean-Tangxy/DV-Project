@@ -16,3 +16,15 @@ const colon=ReviewData.build(colonModel,{...raw,runs:{r:['explicit:turn',event.t
 assert.equal(colon.runs[0].items.length,0,'summary has no invented case identities');
 assert.equal(colon.runs[0].missing,19);
 console.log('Frontend evidence regressions passed');
+
+require('../../map-depth-flow.js');
+const stats=new Map([
+  ['tests/test_a.py',{file:{side:'test',atlasGroup:'test-island'}}],
+  ['a.py',{file:{side:'product',atlasGroup:'product-island'}}],
+  ['b.py',{file:{side:'product',atlasGroup:'product-island'}}]
+]);
+const flowItem={file:'tests/test_a.py',targets:{'a.py':[1,'a'],'b.py':[2,'b']},level:1};
+const executionFlow=MapDepthFlow.prepare([{item:flowItem}],stats);
+assert.equal(executionFlow.routes[0].weight,1,'one execution is divided over its targets');
+const sourceFlow=MapDepthFlow.prepare([{item:{...flowItem,unit:'source'}}],stats);
+assert.equal(sourceFlow.routes[0].weight,2,'source mode counts distinct file relationships');

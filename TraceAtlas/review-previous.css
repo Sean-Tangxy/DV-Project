@@ -185,6 +185,9 @@ main.research-grid{grid-template-rows:minmax(300px,1fr) minmax(180px,1fr) 155px}
 
 
 /* Full-height conversation panel and a split evidence / agent sidebar. */
+.channel-ribbon{fill:currentColor;fill-opacity:.28;stroke:currentColor;stroke-opacity:.42;stroke-width:.55;pointer-events:none}
+.flat-depth-route:hover .channel-ribbon,.flat-depth-route:focus-visible .channel-ribbon{fill-opacity:.52;stroke-opacity:.8}
+#map-evidence{font:inherit;font-size:10px;min-height:23px;color:#65738a;max-width:90px;padding:1px 3px;border:1px solid var(--line);background:#fff}
 main.research-grid{
   grid-template-rows:minmax(0,1fr) minmax(0,1fr) clamp(110px,14.5vh,155px);
   grid-template-areas:"composition map inspector" "composition map evolution" "time time time";

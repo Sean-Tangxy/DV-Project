@@ -17,7 +17,7 @@ import tempfile
 
 from .codex_sessions import parse_pytest_output
 from .depth import ENGINE_MODULES, classify, classify_test_ast
-from .files import allowed, decode, generated_dirs, location, settings, symbols
+from .files import allowed, decode, generated_dirs, ignored_paths, location, settings, symbols
 from .pytest_static import analyze_test_file
 from .verification import command_checks, is_test_path
 
@@ -617,7 +617,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     progress_total=max(1,len(raw_events)*3)
     as_of_sequence = raw_events[-1]["sequence"] if raw_events else 0
     cfg = settings(store)
-    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg))}
+    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg)), "_git_ignored": ignored_paths(store, cfg)}
     engine_modules = tuple(cfg.get("engine_modules") or ())
 
     # 1. Read blobs helper with local memoization
@@ -1114,6 +1114,17 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     catalog: list[list] = []
     catalog_index: dict[tuple, int] = {}
 
+    def observed_definition(nodeid, cwd=None):
+        from .verification import _relative
+        file, sep, identity = nodeid.partition("::")
+        rebased = _relative(file, cwd, store.project) if cwd else None
+        if rebased and sep:
+            candidate = rebased + "::" + identity
+            definition = discovered_by_nodeid.get(candidate) or discovered_by_nodeid.get(candidate.split("[", 1)[0])
+            if definition:
+                return definition
+        return discovered_by_nodeid.get(nodeid) or discovered_by_nodeid.get(nodeid.split("[", 1)[0])
+
     def intern_catalog(nodeid: str, level: int | None, targets: dict, version_tag: str | None, metadata=None) -> int:
         frozen_targets = tuple(sorted((k, v[0], v[1]) for k, v in (targets or {}).items()))
         key = (nodeid, level, frozen_targets, version_tag or "", json.dumps(metadata, sort_keys=True))
@@ -1340,7 +1351,8 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
         entries = []
         matched_nodeids = set()
         for n_id, raw_st in node_outcomes.items():
-            d = discovered_by_nodeid.get(n_id) or discovered_by_nodeid.get(n_id.split("[", 1)[0])
+            d = observed_definition(n_id, p.get("cwd"))
+            n_id = d["path"] + "::" + n_id.split("::", 1)[1] if d and "::" in n_id else n_id
             tpath = n_id.split("::", 1)[0]
             if tpath not in map_files:
                 map_files[tpath] = "test"
@@ -1414,7 +1426,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             for observed in check.get("items", []):
                 identity = observed["identity"]
                 candidates = unittest_names.get(identity, [])
-                definition = candidates[0] if len(candidates) == 1 else discovered_by_nodeid.get(identity)
+                definition = candidates[0] if len(candidates) == 1 else observed_definition(identity, event.get("cwd"))
                 path = definition["path"] if definition else identity.split("::")[0] if "::" in identity else ""
                 if not path and observed.get("path"):
                     from .verification import _relative
