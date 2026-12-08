@@ -32,6 +32,10 @@
 | 文档 / 设计稿 | 路径 | 说明 |
 | --- | --- | --- |
 | **权威视觉设计稿（Submission）** | [docs/design/TraceAtlas-Submission.zip](docs/design/TraceAtlas-Submission.zip) | 包含定稿交互原型 `index.html` 以及 `selected-island.svg`、`selected-file.svg` 视觉基准 |
+| **Stage 2 视觉设计规范** | [docs/design/STAGE2_VISUAL_SPEC.md](docs/design/STAGE2_VISUAL_SPEC.md) | Stage 1 锁定基线、正交配色、修改–测试耦合与静态/在线一致性要求 |
+| **Stage 2 总览耦合蓝图** | [docs/design/blueprint-overview-coupling.svg](docs/design/blueprint-overview-coupling.svg) | 四视图工作台、固定槽群岛与三态耦合编码 |
+| **Stage 2 右栏语义缩放蓝图** | [docs/design/blueprint-right-panel-zoom.svg](docs/design/blueprint-right-panel-zoom.svg) | 群岛 → 文件 → 函数，复用摘要 / 镜像柱 / 明细模板 |
+| **Stage 2 交替同心圆蓝图** | [docs/design/blueprint-concentric-edit-test.svg](docs/design/blueprint-concentric-edit-test.svg) | 修改细带 × 测试圆环、相位对齐与未测诊断 |
 | **采集器架构与事件口径规范** | [docs/design/TRACEATLAS_COLLECTOR_SPEC.md](docs/design/TRACEATLAS_COLLECTOR_SPEC.md) | 采集范围、文件版本、pytest 钩子与 `D0–D4` 深度判定边界 |
 | **前后端数据契约** | [TraceAtlas/collector/docs/data-contract.md](TraceAtlas/collector/docs/data-contract.md) | `/api/bundle`、`/api/bundle-stream` 与视图字段约定 |
 | **测试深度与验证文档** | [TraceAtlas/collector/docs/pytest-validation.md](TraceAtlas/collector/docs/pytest-validation.md) | `D0–D4` 静态 AST + 动态覆盖双层判定与钩子校验 |

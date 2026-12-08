@@ -6,6 +6,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
+import fnmatch
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -44,6 +45,222 @@ def is_test_file(path: str) -> bool:
     if name == "conftest.py":
         return True
     return bool(TEST_PATH_RE.search(norm))
+
+
+ATLASIGNORE_FILENAMES = ("atlasignore", ".atlasignore")
+
+
+def load_atlasignore(state_dir: Path | None) -> list[str]:
+    """Load gitignore-style render exclusion patterns from `.traceatlas/atlasignore`."""
+    if not state_dir:
+        return []
+    patterns: list[str] = []
+    for name in ATLASIGNORE_FILENAMES:
+        path = Path(state_dir) / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            patterns.append(line)
+    return patterns
+
+
+def _match_atlasignore_rule(rel_posix: str, rule: str) -> bool:
+    path = rel_posix.replace("\\", "/").lstrip("/")
+    if not path:
+        return False
+    p_low = path.casefold()
+    r = rule.strip().replace("\\", "/")
+    dir_only = r.endswith("/")
+    if dir_only:
+        r = r.rstrip("/")
+    anchored = r.startswith("/")
+    r = r.lstrip("/")
+    if r.startswith("./"):
+        r = r[2:]
+    if not r:
+        return False
+    r_low = r.casefold()
+
+    parts = p_low.split("/")
+    if dir_only:
+        if "/" in r_low:
+            if p_low.startswith(r_low + "/"):
+                return True
+            for i in range(1, len(parts)):
+                if fnmatch.fnmatch("/".join(parts[:i]), r_low):
+                    return True
+            return False
+        if anchored:
+            return len(parts) > 1 and fnmatch.fnmatch(parts[0], r_low)
+        return any(fnmatch.fnmatch(seg, r_low) for seg in parts[:-1])
+
+    if "/" in r_low or anchored:
+        if r_low.endswith("/**"):
+            prefix = r_low[:-3].rstrip("/")
+            return p_low == prefix or p_low.startswith(prefix + "/")
+        if fnmatch.fnmatch(p_low, r_low):
+            return True
+        if not any(ch in r_low for ch in "*?[") and p_low.startswith(r_low + "/"):
+            return True
+        return False
+
+    if any(fnmatch.fnmatch(seg, r_low) for seg in parts):
+        return True
+    return fnmatch.fnmatch(p_low, r_low)
+
+
+def is_atlas_ignored(rel_path: str | None, patterns: list[str]) -> bool:
+    """Evaluate gitignore-style patterns (last matching rule wins, `!` negates)."""
+    if not rel_path or not patterns:
+        return False
+    norm = str(rel_path).replace("\\", "/").lstrip("/")
+    if norm.startswith("./"):
+        norm = norm[2:]
+    ignored = False
+    for raw in patterns:
+        rule = raw.strip()
+        if not rule or rule.startswith("#"):
+            continue
+        negated = rule.startswith("!")
+        body = rule[1:].strip() if negated else rule
+        if not body:
+            continue
+        if _match_atlasignore_rule(norm, body):
+            ignored = not negated
+    return ignored
+
+
+def apply_atlasignore(bundle: dict, patterns: list[str]) -> dict:
+    """Hide matched files from rendered islands/views without affecting raw event collection."""
+    if not patterns or not isinstance(bundle, dict):
+        return bundle
+
+    def hidden(path: str | None) -> bool:
+        return is_atlas_ignored(path, patterns)
+
+    dataset = dict(bundle.get("dataset") or {})
+    raw_maps = dataset.get("mapFiles")
+    if isinstance(raw_maps, dict):
+        filtered_maps = {p: v for p, v in raw_maps.items() if not hidden(p)}
+    elif isinstance(raw_maps, list):
+        filtered_maps = [item for item in raw_maps if not (isinstance(item, dict) and hidden(item.get("path")))]
+    else:
+        filtered_maps = raw_maps
+    dataset["mapFiles"] = filtered_maps
+
+    if isinstance(dataset.get("fileLifetimes"), dict):
+        dataset["fileLifetimes"] = {p: v for p, v in dataset["fileLifetimes"].items() if not hidden(p)}
+    if isinstance(dataset.get("testSources"), dict):
+        dataset["testSources"] = {p: v for p, v in dataset["testSources"].items() if not hidden(p)}
+    if isinstance(dataset.get("references"), list):
+        dataset["references"] = [
+            ref for ref in dataset["references"]
+            if not hidden(ref.get("source")) and not hidden(ref.get("target"))
+        ]
+
+    if isinstance(dataset.get("events"), list):
+        new_events = []
+        for ev in dataset["events"]:
+            if not isinstance(ev, dict):
+                new_events.append(ev)
+                continue
+            files = ev.get("files")
+            if isinstance(files, list) and files:
+                kept_files = []
+                for f in files:
+                    fpath = f.get("path") if isinstance(f, dict) else (f if isinstance(f, str) else None)
+                    if not hidden(fpath):
+                        kept_files.append(f)
+                if not kept_files and ev.get("type") in ("fileChange", "fileEdit", "write"):
+                    continue
+                ev = {**ev, "files": kept_files}
+            new_events.append(ev)
+        for idx, ev in enumerate(new_events):
+            if isinstance(ev, dict):
+                ev["ordinal"] = idx
+        dataset["events"] = new_events
+
+    raw_writes = bundle.get("writes")
+    if isinstance(raw_writes, dict):
+        filtered_writes = {}
+        for tid, items in raw_writes.items():
+            if not isinstance(items, list):
+                filtered_writes[tid] = items
+                continue
+            kept = []
+            for item in items:
+                wpath = item[1] if isinstance(item, (list, tuple)) and len(item) >= 2 else (
+                    item.get("path") if isinstance(item, dict) else None
+                )
+                if not hidden(wpath):
+                    kept.append(item)
+            if kept:
+                filtered_writes[tid] = kept
+    else:
+        filtered_writes = raw_writes
+
+    sym = bundle.get("symbolEvidence")
+    if isinstance(sym, dict):
+        edits = sym.get("edits")
+        if isinstance(edits, dict):
+            new_edits = {}
+            for ev_id, fmap in edits.items():
+                if isinstance(fmap, dict):
+                    kf = {p: h for p, h in fmap.items() if not hidden(p)}
+                    if kf:
+                        new_edits[ev_id] = kf
+            edits = new_edits
+        inventories = sym.get("inventories")
+        if isinstance(inventories, dict):
+            inventories = {p: v for p, v in inventories.items() if not hidden(p)}
+        sym = {**sym, "edits": edits, "inventories": inventories}
+
+    pd = bundle.get("pytestDepth")
+    if isinstance(pd, dict) and isinstance(pd.get("catalog"), list):
+        new_catalog = []
+        for entry in pd["catalog"]:
+            if not isinstance(entry, (list, tuple)) or not entry:
+                new_catalog.append(entry)
+                continue
+            nodeid = str(entry[0])
+            test_file = nodeid.split("::", 1)[0]
+            if hidden(test_file):
+                continue
+            if len(entry) >= 3 and isinstance(entry[2], dict):
+                pruned_targets = {tp: tv for tp, tv in entry[2].items() if not hidden(tp)}
+                entry = list(entry)
+                entry[2] = pruned_targets
+            new_catalog.append(entry)
+        pd = {**pd, "catalog": new_catalog}
+
+    noise = {".traceatlas", ".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", ".idea", ".vscode", "dist", "build"}
+    subdirs = set()
+    map_iter = filtered_maps.keys() if isinstance(filtered_maps, dict) else (
+        item.get("path", "") for item in (filtered_maps or []) if isinstance(item, dict)
+    )
+    for path in map_iter:
+        parts = str(path).split("/")[:-1]
+        if any(part.casefold() in noise for part in parts):
+            continue
+        for depth in (1, 2):
+            if len(parts) >= depth:
+                subdirs.add("/".join(parts[:depth]))
+
+    return {
+        **bundle,
+        "subdirs": sorted(subdirs, key=lambda value: (value.casefold(), value))[:50],
+        "dataset": dataset,
+        "writes": filtered_writes,
+        "symbolEvidence": sym,
+        "pytestDepth": pd,
+    }
 
 
 def _iso_point(event: dict) -> str:
@@ -1469,7 +1686,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
                 subdirs.add("/".join(parts[:depth]))
     if on_progress:
         on_progress(progress_total,progress_total)
-    return filter_bundle_by_subdir({
+    built_bundle = {
         "subdirs": sorted(subdirs,key=lambda value:(value.casefold(),value))[:50],
         "activeSubdir": "",
         "as_of_sequence": as_of_sequence,
@@ -1488,4 +1705,8 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
         },
         "dialogues": dialogues,
         "writes": dict(writes),
-    },subdir,store=store)
+    }
+    atlas_ignore_patterns = load_atlasignore(store.state)
+    if atlas_ignore_patterns:
+        built_bundle = apply_atlasignore(built_bundle, atlas_ignore_patterns)
+    return filter_bundle_by_subdir(built_bundle, subdir, store=store)

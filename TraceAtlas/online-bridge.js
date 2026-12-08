@@ -103,9 +103,8 @@
       liveGroup.label='已接入工作区';
       for(const ws of connectedList){
         const val=ws.id?'ws:'+ws.id:'path:'+ws.path;
-        const suffix=ws.session_count?' ('+ws.session_count+' 会话)':'';
-        const opt=new Option(ws.name+suffix,val);
-        opt.title=ws.root??ws.path;
+        const opt=new Option(ws.name,val);
+        opt.title=(ws.root??ws.path)+(ws.session_count?' · '+ws.session_count+' 会话':'');
         liveGroup.append(opt);
       }
       liveGroup.append(new Option('接入本机目录…','__pick__'));
@@ -116,9 +115,8 @@
         discGroup.label='Codex 最近工作区';
         for(const ws of discoveredList){
           const val='path:'+ws.path;
-          const suffix=ws.session_count?' ('+ws.session_count+' 会话)':'';
-          const opt=new Option(ws.name+suffix,val);
-          opt.title=ws.root??ws.path;
+          const opt=new Option(ws.name,val);
+          opt.title=(ws.root??ws.path)+(ws.session_count?' · '+ws.session_count+' 会话':'');
           discGroup.append(opt);
         }
         select.append(discGroup);

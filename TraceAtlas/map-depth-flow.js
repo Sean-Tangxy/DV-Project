@@ -220,8 +220,10 @@
     return true;
   }
 
-  function render({scope,stats,state,layout,footprints,atlas,colors,escape,show}){
+  function render({scope,stats,state,layout,footprints,atlas,colors,scopeEdits,escape,show}){
     const {records,routes}=scope;
+    const editedIslands=new Set([...(scopeEdits??[])].filter(([key])=>stats.get(key)?.file.side==='product').map(([key])=>stats.get(key).file.atlasGroup));
+    const align=editedIslands.size>0&&!state.file&&!state.depthSelection;
     const composition=compositionFor(records,stats,atlas,state);
     if(!show)return {lines:'',terminal:'',composition};
     const focus=composition&&new Map(collect(composition.matched,stats).map(path=>[path.key,path]));
@@ -230,17 +232,17 @@
     const name=id=>id===missing?'无目标映射':atlas.byGroup.get(id).label;
     const lines=geometry(routes,layout,footprints).filter(({path})=>!focus||focus.has(path.key)).map(shape=>{
       const {path}=shape,detail=focus?.get(path.key)??path,depth=state.depthFilter;
-      const primary=Boolean(focus)||main.get(path.from)===path;
+      const primary=Boolean(focus)||main.get(path.from)===path||(align&&editedIslands.has(path.to));
       const title='测试 '+name(path.from)+' → '+(path.to===missing?name(path.to):'项目 '+name(path.to))+' · '+labels.format(detail.weight)+' 映射权重';
       const faded=depth!=null&&!detail.depths.has(depth);
       const d=channel(shape,layout.coast);
       const action=state.file?'':' data-depth-route="'+escape(path.key)+'" role="button" tabindex="0" aria-label="'+escape(title)+'"';
-      return '<g class="flat-depth-route'+(!primary?' is-hidden':'')+(faded?' is-muted':'')+'" data-channel-from="'+escape(path.from)+
+      return '<g class="flat-depth-route'+(!primary?' is-hidden':'')+(faded?' is-muted':'')+(align?(editedIslands.has(path.to)?' is-edit-aligned':' is-regression-muted'):'')+'" data-channel-from="'+escape(path.from)+
         '" data-channel-to="'+escape(path.to)+'" data-channel-primary="'+primary+'"'+action+
-        ' style="color:'+(depth!=null&&!faded?colors[depth]:'#637e86')+'"><title>'+escape(title)+'</title>'+
+        ' style="color:'+(depth!=null&&!faded?colors[depth]:'#5c7794')+'"><title>'+escape(title)+'</title>'+
         '<path class="channel-line" d="'+d+'"/><path class="channel-hit" d="'+d+'"/></g>';
     }).join('');
-    const marker='<defs><marker id="channel-arrow" viewBox="0 0 7 8" refX="6.5" refY="4" markerWidth="6" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L6 4 L1 7" fill="none" stroke="#637e86" stroke-width="1.1"/></marker></defs>';
+    const marker='<defs><marker id="channel-arrow" viewBox="0 0 7 8" refX="6.5" refY="4" markerWidth="6" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L6 4 L1 7" fill="none" stroke="#5c7794" stroke-width="1.1"/></marker></defs>';
     const terminalLabel=routes.some(path=>path.to===missing&&(!focus||focus.has(path.key)))?
       '<g class="flat-depth-missing'+(focus?'':' is-hidden')+'"><rect x="'+layout.terminalX+'" y="'+(layout.terminalY-9)+'" width="82" height="18" rx="4"/><text x="'+(layout.terminalX+41)+'" y="'+(layout.terminalY+4)+'">无目标映射</text></g>':'';
     return {lines:marker+lines,terminal:terminalLabel,composition};
@@ -304,7 +306,7 @@
       const editMax=Math.max(1,...items.map(item=>item.lines.length));
       chart.innerHTML='<div class="depth-chart-heading"><strong>测试与改动</strong></div>'+
         '<div class="symbol-axis"><span>↑ 测试数</span><span>↓ 增删行数</span></div>'+
-        (items.length?'<div class="symbol-plot"><div class="symbol-columns">'+items.map(({row,lines},index)=>{
+        (items.length?'<div class="symbol-plot"><div class="symbol-columns" style="--bar-count:'+items.length+'">'+items.map(({row,lines},index)=>{
           const tests=row.tests.size,edit=lines.length;
           const title='柱 '+(index+1)+' · 测试 '+tests+' · 增删 '+edit+' 行'+(row.changed&&!edit?' · 有文件写入':'');
           return '<button type="button" class="symbol-column" data-symbol-row="'+index+'" aria-pressed="false" title="'+escape(title)+'" aria-label="'+escape(title)+'">'+

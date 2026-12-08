@@ -17,6 +17,7 @@
   let units='测试执行实例';
   let mapSnapshot=null,renderScope=null,depthComposition=null,depthScope='',playing=null,playbackGeneration=0;
   let manualTurn=null,anchorKey=null,turnOptionsKey=null,timelineBase=null,scopeCache=null;
+  let editRecords=[],scopeEdits=new Map(),instanceKeys=new WeakMap();
 
   const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,mapMode:'depth-flat'};
   const view={session:'all',range:[0,1000],runIds:[],turn:null,cumulative:false,playMode:'turn',claim:null,level:null,basis:null,item:null,pin:null,clock:1000};
@@ -48,12 +49,23 @@
   const turnKey=e=>e.turn||e.id.split(':')[0];
   const runTurn=r=>r.event&&M.byId.has(r.event)?turnKey(M.byId.get(r.event)):r.turn;
 
-  function ctx(){return {M,state,mapSignature:JSON.stringify([datasetKey,activeBundle?.activeSubdir??'',view]),render,selectFile,selectDepth,stopMapPlayback:stop,mapCutoffInfo:info,eventIndex,depthCeiling,mapCutoff:()=>info().index,mapDate:()=>time(view.clock),chronological,flatHistory};}
-  function stop(){if(playing)clearTimeout(playing);playing=null;playbackGeneration++;$('map-play').textContent='▷';$('map-play').setAttribute('aria-label','开始播放');$('map-play').setAttribute('aria-pressed','false');}
+  function ctx(){return {M,state,scopeEdits,mapSignature:JSON.stringify([datasetKey,activeBundle?.activeSubdir??'',view]),render,selectFile,selectDepth,stopMapPlayback:stop,mapCutoffInfo:info,eventIndex,depthCeiling,mapCutoff:()=>info().index,mapDate:()=>time(view.clock),chronological,flatHistory};}
+  function stop(){if(playing)clearTimeout(playing);playing=null;playbackGeneration++;$('map-play').textContent='▶ 播放';$('map-play').setAttribute('aria-label','开始播放');$('map-play').setAttribute('aria-pressed','false');}
 
+  function visibleSnapshot(snapshot,context){
+    // Historical mappings can mention a file before its creation. A mapping must
+    // not resurrect a future/deleted node, hit target, label or route.
+    const cutoff=context.mapCutoffInfo();
+    const present=file=>TestEvidence.present(M,file,cutoff,eventIndex,M.data.fileLifetimes?.[file.path]?'all':view.session);
+    for(const [key,stat] of snapshot.stats)if(!present(stat.file))snapshot.stats.delete(key);
+    for(const [key,file] of M.mapScope.files)if(!snapshot.stats.has(key)&&present(file))snapshot.stats.set(key,{file,histogram:[0,0,0,0,0,0],failures:[0,0,0,0,0,0],depth:{level:null},sum:0,count:0,sources:new Set(),targets:new Set(),items:[]});
+    snapshot.activeRefs=snapshot.activeRefs.filter(edge=>snapshot.stats.has(pathKey(edge.source))&&snapshot.stats.has(pathKey(edge.target)));
+    return snapshot;
+  }
   root.PytestDepth={update(context){
-    if(!data||data.unit!=='instance')return null;
-    if(!mapSnapshot)mapSnapshot=ReviewData.mapStats(data,view,context,renderScope);
+    if(!data)return null;
+    if(data.unit!=='instance'){if(!mapSnapshot)mapSnapshot=visibleSnapshot(TestEvidence.metrics(M,context.mapCutoffInfo(),eventIndex,view.session),context);return null;}
+    if(!mapSnapshot)mapSnapshot=visibleSnapshot(ReviewData.mapStats(data,view,context,renderScope),context);
     return mapSnapshot;
   }};
 
@@ -130,9 +142,14 @@
   function cancelLoad(){loadGeneration++;}
 
   function updateCountsLabel(){
-    if(progressLabel){$('data-counts').textContent=progressLabel;return;}
-    if(!M){$('data-counts').textContent=statusNote;return;}
-    $('data-counts').textContent=M.events.length.toLocaleString()+' 记录 / '+M.sessions.size+' 会话'+(statusNote?' · '+statusNote:'')+(activeBundle?.syncing?' · 后台同步会话中…':'');
+    const el=$('data-counts');if(!el)return;
+    el.classList.remove('is-live','is-error');
+    if(progressLabel){el.textContent=progressLabel;return;}
+    if(statusNote&&statusNote.startsWith('读取失败')||statusNote&&statusNote.startsWith('导入失败')){el.textContent=statusNote;el.classList.add('is-error');return;}
+    if(activeBundle?.syncing){el.textContent='同步中…';el.classList.add('is-live');return;}
+    if(statusNote==='实时同步中'){el.textContent='实时同步';el.classList.add('is-live');return;}
+    if(statusNote&&statusNote!=='本地已载入'){el.textContent=statusNote;return;}
+    el.textContent='';
   }
 
   function render(){
@@ -144,27 +161,36 @@
     state.session=view.session;mapSnapshot=null;renderScope=null;
     const scopeKey=[datasetKey,view.session,...view.range,view.turn,view.claim,...view.runIds].join('|');
     if(depthScope!==scopeKey){depthScope=scopeKey;clearDepth();}
-    $('scope-label').textContent=view.runIds.length===1&&data.runById.has(view.runIds[0])?runLabel(data.runById.get(view.runIds[0]))+' · '+time(view.clock):view.claim!=null?'声明 C'+String(view.claim+1).padStart(3,'0')+' · '+view.runIds.length+' 个运行候选':time(view.range[0])+' — '+time(view.range[1]);
+    $('scope-label').textContent=view.runIds.length===1&&data.runById.has(view.runIds[0])?runLabel(data.runById.get(view.runIds[0]))+' · '+time(view.clock):view.claim!=null?'声明 C'+String(view.claim+1).padStart(3,'0'):time(view.range[0])+' — '+time(view.range[1]);
     $('selection-label').textContent=state.file?M.files.get(state.file)?.path??state.file:view.item?view.item:'';
-    $('clear-selection').hidden=!state.file&&!state.edge&&!state.depthSelection&&!view.runIds.length&&view.claim==null&&!view.item&&!root.IslandFlow?.hasSelection();
-    $('unit-label').textContent='单位：'+units+(view.runIds.length?' · 当前运行':' · 当前时段');
-    if(view.turn&&turnMap.has(view.turn)){
-      const turn=turnMap.get(view.turn);
-      $('scope-label').textContent=titleOf(turn)+' · '+view.runIds.length+' 次运行';
-      $('unit-label').textContent='单位：'+units+' · 当前对话轮次';
-      $('clear-selection').hidden=false;
+    $('unit-label').textContent='单位：'+units;
+    const filterParts=[];
+    const rangeZoomed=view.range[0]>data.min+1500||view.range[1]<data.max-1500;
+    if(view.cumulative)filterParts.push('累积模式');
+    if(view.claim!=null)filterParts.push('声明 C'+String(view.claim+1).padStart(2,'0'));
+    else if(!view.turn&&view.runIds.length===1&&data.runById.has(view.runIds[0]))filterParts.push(cycleLabel(view.runIds[0])??runLabel(data.runById.get(view.runIds[0])));
+    if(state.depthSelection?.kind==='island')filterParts.push(M.atlas.byGroup.get(state.depthSelection.key)?.label??state.depthSelection.key);
+    else if(state.depthSelection?.kind==='route')filterParts.push('航道筛选');
+    if(state.file)filterParts.push((M.files.get(state.file)?.path??state.file).split('/').at(-1));
+    else if(view.item)filterParts.push(short(view.item,24));
+    if(rangeZoomed&&!filterParts.length)filterParts.push(time(view.range[0])+' – '+time(view.range[1]));
+    const filterBox=$('active-filter'),filterText=$('active-filter-text');
+    if(filterBox&&filterText){
+      filterText.textContent=filterParts.join(' · ');
+      filterBox.hidden=!filterParts.length;
     }
-    if(view.cumulative){$('scope-label').textContent='累积 · '+time(view.range[0])+' — '+time(view.clock)+' · '+view.runIds.length+' 次运行';$('unit-label').textContent='单位：'+units+' · 截至当前轮';}
+    $('clear-selection').hidden=!filterParts.length;
+    const activePlayMode=view.cumulative?'cumulative':'turn';
+    if($('play-mode'))$('play-mode').value=activePlayMode;
+    document.querySelectorAll('[data-play-mode]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.playMode===activePlayMode)));
     const metricsKey=JSON.stringify([scopeKey,view.clock,view.level,view.basis,view.item]);
     if(scopeCache?.key!==metricsKey)scopeCache={key:metricsKey,aggregation:ReviewData.aggregate(data,view),snapshot:null};
     renderScope=scopeCache.aggregation;mapSnapshot=scopeCache.snapshot;
+    scopeEdits=aggregateEdits(editRecords.filter(editInScope));
     const agg=state.file?active():renderScope;renderTurn();renderAgent();renderTimeline();
     depthComposition=AtlasViewsRender();
     scopeCache.snapshot=mapSnapshot;
-    if(depthPanel)root.MapDepthFlow.showComposition(depthPanel,depthComposition,depthPalette.colors,depthPalette.names,{
-      escape:E,select:filterDepth,close:()=>selectFile(null),selectFile,describe:executionLabel,showExecution,
-      symbolProfile:state.file&&symbolScope()
-    });
+    if(depthPanel){depthPanel.hidden=true;depthPanel.innerHTML='';}
     renderDetail(agg);
     updateCountsLabel();
   }
@@ -177,7 +203,7 @@
       return;
     }
     const composition=TestMapView.render(context);
-    const metrics={depth:'柱高：实例深度和（辅助量）','depth-flat':'面积：当前范围内的相对实例数（0.75 次幂） · 颜色：深度 · 航道：测试 → 项目'};
+    const metrics={depth:'柱高：实例深度和（辅助量）','depth-flat':'固定外框：全时间线实例数 · 内核：当前范围实例数 · 颜色：深度 · 航道：测试 → 项目'};
     $('map-metric-caption').textContent=data.unit==='instance'?(view.cumulative?'累积至当前轮 · '+view.runIds.length+' 次运行':view.turn?'当前轮次 · '+view.runIds.length+' 次运行':view.runIds.length?'当前运行':'当前时段')+' · '+(metrics[state.mapMode]??'颜色：源码层级'):'源码引用 · 不代表执行覆盖';
     return composition;
   }
@@ -196,14 +222,18 @@
     const reply=record?.reply||turn.events.filter(e=>e.type==='agentMessage').map(e=>VerificationModel.text(e.output)||e.summary).filter(Boolean).join('\n\n');
     return turn.dialogue={prompt:record?.prompt||promptOf(turn),answer:(reply&&record?.explicitFinal===false?'最后一条可见回复\n':'')+(reply||'未记录回复正文')};
   }
-  const topicOf=t=>dialogueOf(t).prompt.trim().split(/\r?\n/)[0];
+  const isPlaceholderText=s=>{
+    const t=String(s??'').trim();
+    return !t||/^[（(]?本机实时采集轮次[）)]?$/.test(t)||t==='未记录用户提问正文'||t==='未记录回复正文'||t==='轮次开始';
+  };
+  const topicOf=t=>{const line=dialogueOf(t).prompt.trim().split(/\r?\n/)[0];return isPlaceholderText(line)?'':line;};
   const titleOf=t=>view.session==='all'&&t.kind==='effective'?
     '第 '+t.mergedNumber+' 轮'+(M.sessions.size>1?' ['+(M.sessions.get(t.session)?.code??t.session)+']':''):
     (M.sessions.get(t.session)?.code??t.session)+' · 第 '+t.number+' 轮';
-  const optionOf=t=>titleOf(t)+(t.runs.length?' ('+t.runs.length+' 环)':t.hasEdits?' (0 环 · 未测)':'')+' · '+(short(topicOf(t),26)||time(t.start));
+  const optionOf=t=>titleOf(t);
   const nodeOf=item=>item.nodeid??item.identity;
   const failed=item=>['fail','failed','error'].includes(item?.result);
-  const caseColor=item=>!item?'rgba(22,38,54,0.05)':failed(item)?'#b44c3d':depthPalette.colors[item.level]??'#d4dae2';
+  const caseColor=item=>!item?'rgba(23,25,30,0.055)':depthPalette.colors[item.level]??'#dfd9cc';
 
   // Stroke arcs keep radial bands exact; all rings share this turn's nodeid slots.
   function ringArc(radius,start,end){
@@ -213,43 +243,70 @@
   }
   function ringModel(turn){
     if(turn.ringModel)return turn.ringModel;
-    const nodes=new Map(),maps=turn.runs.map(run=>{
+    const nodes=new Map(),targets=new Map();
+    const maps=turn.runs.map(run=>{
       const map=new Map();
       for(const item of run.items){
         const node=nodeOf(item);if(!node)continue;
         nodes.set(node,item.file??node.split('::')[0]);
-        // A repeated identity occupies one slot; retain any failure in that execution.
-        if(!map.has(node)||failed(item))map.set(node,item);
+        if(!targets.has(node))targets.set(node,new Set());
+        for(const path of [item.file,...Object.keys(item.targets??{})])targets.get(node).add(pathKey(path));
+        if(!map.has(node))map.set(node,[]);map.get(node).push(item);
       }
       return map;
     });
     const ids=[...nodes.keys()].sort((a,b)=>nodes.get(a).localeCompare(nodes.get(b))||a.localeCompare(b));
-    const n=ids.length,step=94/turn.runs.length,width=step*.8;
-    const rings=turn.runs.map((run,i)=>{
-      const radius=43+step*(i+.5),map=maps[i],segments=[];
+    // Reserve 28 degrees to the right of noon even when empty; identity slots stay fixed.
+    const origin=32/360,span=326/360,n=ids.length;
+    const slot=j=>[origin+span*j/n,origin+span*(j+1)/n];
+    const records=editRecords.filter(record=>record.turn===turn.key),mapped=new Set([...targets.values()].flatMap(set=>[...set]));
+    const k=turn.runs.length,step=19,outerR=Math.max(76,54+step*Math.max(0,k-1)+22),size=Math.ceil(2*(outerR+6)),center=size/2;
+    const windows=turn.runs.map((run,i)=>records.filter(record=>record.time>(turn.runs[i-1]?.time??-Infinity)&&record.time<=run.time));
+    const trailing=records.filter(record=>!k||record.time>turn.runs[k-1].time);
+    const arc=(radius,a,b)=>ringArc(radius,a,b);
+    const editBand=(batch,radius,index,tail=false)=>{
+      const edits=aggregateEdits(batch);let svg='';
+      const draw=(selected,a,b,unmapped=false)=>{
+        if(!selected.length)return;
+        const lines=selected.reduce((n,[,e])=>n+e.lines,0),known=selected.every(([,e])=>e.known);
+        const width=1.6+2.6*Math.min(1,Math.log1p(lines)/Math.log1p(120));
+        const risk=tail||unmapped;
+        const tip=(tail?'收尾未测':'第 '+(index+1)+' 次修改')+' · '+selected.map(([key,e])=>(M.files.get(key)?.path??key)+' (+'+e.added+'/-'+e.removed+')'+(!e.known?' · 行数未知':'')).join(' / ');
+        svg+='<path class="turn-edit-arc'+(tail?' is-trailing':'')+(unmapped?' is-unmapped':'')+'"'+(unmapped?' data-pick-file="'+E(selected[0][0])+'" role="button" tabindex="0"':'')+' d="'+arc(radius,a,b)+'" fill="none" stroke="'+(risk?'#c85a32':'#c98838')+'" stroke-width="'+width+'"'+(risk||!known?' stroke-dasharray="3.5 2.2"':'')+'><title>'+E(tip)+(unmapped?' · 无映射': ' · 关联测试 '+E(ids.find((_,j)=>slot(j)[0]<=a&&slot(j)[1]>=b)??''))+'</title></path>';
+      };
       for(let j=0;j<n;j++){
-        const color=caseColor(map.get(ids[j])),previous=segments.at(-1);
-        if(n>80&&previous?.color===color)previous.end=j+1;
-        else segments.push({start:j,end:j+1,color});
+        const [a,b]=slot(j),gap=Math.min(.002,span/n*.12);
+        draw([...edits].filter(([key])=>targets.get(ids[j]).has(key)),a+gap,b-gap);
       }
-      const gap=n<=80?Math.min(.0025,1/n*.12):0;
-      const paths=segments.map(segment=>'<path'+(n<=80?' data-case="'+segment.start+'"':'')+' d="'+ringArc(radius,segment.start/n+gap/2,segment.end/n-gap/2)+'" stroke="'+segment.color+'"/>').join('');
-      const passed=run.reported?.passed??run.items.filter(item=>['pass','passed'].includes(item.result)).length;
-      const failures=(run.reported?.failed!=null||run.reported?.error!=null||run.reported?.errors!=null)?(run.reported.failed??0)+(run.reported.error??run.reported.errors??0):run.items.filter(failed).length;
-      const tip='循环 '+(i+1)+' · '+time(run.start)+' · '+passed+' passed / '+failures+' failed';
-      return {run,map,tip,svg:'<circle class="ring-track"'+(n?' style="stroke:transparent"':'')+' cx="150" cy="150" r="'+radius+'"/>'+paths,width};
+      const unmapped=[...edits].filter(([key])=>!mapped.has(key));
+      unmapped.forEach((entry,j)=>draw([entry],.006+j*(26/360)/unmapped.length,.006+(j+1)*(26/360)/unmapped.length-Math.min(.001,26/360/unmapped.length*.15),true));
+      return svg;
+    };
+    const rings=turn.runs.map((run,i)=>{
+      const radius=54+step*i,map=maps[i],segments=[];
+      for(let j=0;j<n;j++){
+        const [a,b]=slot(j),items=map.get(ids[j])??[null],width=(b-a)/items.length,gap=Math.min(.002,width*.12);
+        items.forEach((item,instance)=>{
+          const start=a+instance*width+gap/2,end=a+(instance+1)*width-gap/2;
+          segments.push('<path data-case="'+j+'" d="'+arc(radius,start,Math.max(start+.000001,end))+'" stroke="'+caseColor(item)+'"><title>'+E(ids[j])+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行')+'</title></path>');
+          if(failed(item))segments.push('<path class="turn-test-failure" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c84b4b" stroke-width="1.6"><title>失败 · '+E(ids[j])+'</title></path>');
+        });
+      }
+      const passed=run.reported?.passed??run.items.filter(item=>['pass','passed'].includes(item.result)).length,failures=run.items.filter(failed).length;
+      const tip='循环 '+(i+1)+' · '+time(run.time)+' · '+passed+' passed / '+failures+' failed';
+      return {run,map,tip,svg:'<circle class="ring-track" cx="150" cy="150" r="'+radius+'"/>'+segments.join(''),editSVG:editBand(windows[i],radius-8.6,i),width:10};
     });
-    return turn.ringModel={ids,rings};
+    return turn.ringModel={ids,rings,slot,origin,span,size,center,trailing:editBand(trailing,54+step*k-8.6,k,true)};
   }
   function concentricRings(turn){
     const model=ringModel(turn),isolated=view.turn!==turn.key&&view.runIds.length===1?view.runIds[0]:null;
-    let svg='<div class="cycle-rings"><svg viewBox="0 0 300 300" role="group" aria-label="同心圆：内圈到外圈依次为循环 1 至 '+turn.runs.length+'；相同角度代表相同测试">';
+    let svg='<div class="cycle-rings" style="--ring-size:'+model.size+'px"><svg id="turn-rings" viewBox="0 0 '+model.size+' '+model.size+'" role="group" aria-label="修改细带与测试圆环交替：内向外"><g transform="translate('+(model.center-150)+' '+(model.center-150)+')">';
     for(const ring of model.rings){
       const selected=isolated===ring.run.id;
-      svg+='<g class="cycle-ring'+(isolated&&!selected?' is-muted':'')+'" role="button" tabindex="0" data-turn-run="'+E(ring.run.id)+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip)+'" fill="none" stroke-width="'+ring.width+'">'+ring.svg+'</g>';
+      svg+=ring.editSVG+'<g class="cycle-ring'+(isolated&&!selected?' is-muted':'')+'" role="button" tabindex="0" data-turn-run="'+E(ring.run.id)+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip)+'" fill="none" stroke-width="'+ring.width+'">'+ring.svg+'</g>';
     }
-    svg+='<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+!isolated+'"><circle cx="150" cy="150" r="36"/><text x="150" y="148">'+(isolated?'循环 '+(turn.runs.findIndex(r=>r.id===isolated)+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="163">'+turn.runs.length+' 次循环</text></g></svg></div>';
-    return svg+'<div class="cycle-ring-note">内 → 外：循环 1–'+turn.runs.length+' · 淡轨：未执行'+(model.ids.length?' · '+model.ids.length+' 个测试':' · 未记录测试身份')+'</div>';
+    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+!isolated+'"><circle cx="150" cy="150" r="36"/><text x="150" y="148">'+(isolated?'循环 '+(turn.runs.findIndex(r=>r.id===isolated)+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="163">'+turn.runs.length+' 次循环</text></g></g></svg></div>';
+    return svg;
   }
   function bindRings(host,turn){
     const model=ringModel(turn);
@@ -262,46 +319,48 @@
         if(segment)node=model.ids[Number(segment.dataset.case)];
         else if(model.ids.length>80){
           const svg=element.ownerSVGElement,point=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
-          const angle=(Math.atan2(point.y-150,point.x-150)+Math.PI/2+Math.PI*2)%(Math.PI*2);
-          node=model.ids[Math.floor(angle/(Math.PI*2)*model.ids.length)];
+          const angle=(Math.atan2(point.y-model.center,point.x-model.center)+Math.PI/2+Math.PI*2)%(Math.PI*2);
+          node=model.ids[Math.floor((angle/(Math.PI*2)-model.origin)/model.span*model.ids.length)];
         }
-        const item=ring.map.get(node);
-        showTip(event,ring.tip+(node?'\n'+node+' · '+(item?(item.level==null?'未知':'D'+item.level)+' · '+(resultNames[item.result]??item.result):'未执行'):''));
+        const item=ring.map.get(node)?.at(-1);
+        showTip(event,ring.tip+(node?'\n'+node+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行'):''));
       };
       element.onmouseleave=hideTip;element.onfocus=event=>showTip(event,ring.tip);element.onblur=hideTip;
     });
     host.querySelector('[data-turn-all]').onclick=()=>{hideTip();selectTurn(turn.key);};
+    bindFiles(host);
   }
 
   function renderTurn(){
     const choices=primaryTurns(),turn=currentTurn(choices),selector=$('turn-choice'),host=$('turn-detail');
+    const prevBtn=$('previous-dialogue'),nextBtn=$('next-dialogue');
     const optionsKey=datasetKey+'|'+view.session+'|'+choices.map(t=>t.key+':'+t.runs.length).join('|');
-    if(optionsKey!==turnOptionsKey){turnOptionsKey=optionsKey;selector.replaceChildren(new Option(choices.length?'选择对话轮次':'当前范围无对话',''),...choices.map(t=>new Option(optionOf(t),t.key)));}
+    if(optionsKey!==turnOptionsKey){turnOptionsKey=optionsKey;selector.replaceChildren(new Option(choices.length?'选择轮次':'无对话',''),...choices.map(t=>new Option(optionOf(t),t.key)));}
     selector.value=turn?.key??'';
     if(anchorKey!==turn?.key){anchorKey=turn?.key;host.scrollTop=0;}
-    if(!turn){host.textContent='当前范围没有对话轮次。';return;}
+    if(!turn){
+      if(prevBtn){prevBtn.disabled=true;prevBtn.onclick=null;}
+      if(nextBtn){nextBtn.disabled=true;nextBtn.onclick=null;}
+      host.innerHTML='<p class="turn-empty-note">当前范围无对话轮次</p>';return;
+    }
     const position=choices.indexOf(turn),previous=choices[position-1],next=choices[position+1];
+    if(prevBtn){prevBtn.disabled=!previous;prevBtn.onclick=()=>{if(previous)selectTurn(previous.key);};}
+    if(nextBtn){nextBtn.disabled=!next;nextBtn.onclick=()=>{if(next)selectTurn(next.key);};}
     const openSections=new Set(host.dataset.shown===turn.key?[...host.querySelectorAll('.turn-disclosure[open]')].map(section=>section.id):[]);
     const priorSelection=host.dataset.shown===turn.key?host.querySelector('.discussion-select')?.value:null;
     host.dataset.shown=turn.key;
-    let html='<div class="turn-nav"><span>'+E(titleOf(turn))+' · '+time(turn.start)+'</span><button id="previous-dialogue" '+(previous?'':'disabled')+'>上一轮</button><button id="next-dialogue" '+(next?'':'disabled')+'>下一轮</button></div>';
-    html+='<div class="turn-topic" title="'+E(topicOf(turn))+'">'+E(topicOf(turn))+'</div>';
-    const dialogue=dialogueOf(turn);
-    for(const [id,label,content] of [['turn-prompt','用户提问',dialogue.prompt],['turn-reply','Agent 回答',dialogue.answer]]){
-      html+='<details class="turn-disclosure" id="'+id+'"'+(openSections.has(id)?' open':'')+'><summary>'+label+'</summary><p>'+E(content)+'</p></details>';
-    }
-    // Include all preceding discussions in the selected session scope, even outside the time brush.
+    const model=ringModel(turn),dialogue=dialogueOf(turn);
+    const metaRight=model.ids.length?model.ids.length+' 测试':turn.hasEdits?'已改 '+turn.changedFiles+' 文件':'无测试';
+    let html='<div class="turn-meta-row"><span>'+time(turn.start)+'</span><span>'+metaRight+'</span></div>';
     const discussions=turn.kind==='effective'?[...turnMap.values()].filter(t=>t.kind==='discussion'&&(view.session==='all'||t.session===turn.session)&&turnOrder(t,turn)<0).sort(turnOrder):[];
-    if(discussions.length){
-      html+='<details class="turn-disclosure turn-discussions" id="turn-discussions"'+(openSections.has('turn-discussions')?' open':'')+'><summary>历史讨论 ('+discussions.length+')</summary><select class="discussion-select" aria-label="选择历史讨论">'+discussions.map(t=>'<option value="'+E(t.key)+'">'+E(optionOf(t))+'</option>').join('')+'</select><div class="discussion-reading"></div></details>';
-    }
-    html+='<h3>修改与测试循环</h3>';
-    if(turn.runs.length){
-      html+='<div class="cycle-legend">'+Array.from({length:6},(_,i)=>'<span><i style="background:'+(depthPalette.colors[i]??'#d4dae2')+'"></i>'+(i===5?'未知':'D'+i)+'</span>').join('')+'<span><i style="background:#b44c3d"></i>失败</span></div>'+concentricRings(turn);
-    }else html+=turn.hasEdits?'<p class="turn-untested" role="note">本轮已修改 '+turn.changedFiles+' 个文件，但未运行测试（0 环）</p>':'<p>本轮未定位到对应运行。</p>';
+    const disclosures=[];
+    if(!isPlaceholderText(dialogue.prompt))disclosures.push('<details class="turn-disclosure" id="turn-prompt"'+(openSections.has('turn-prompt')?' open':'')+'><summary>用户提问</summary><div class="turn-disclosure-body">'+E(dialogue.prompt)+'</div></details>');
+    if(!isPlaceholderText(dialogue.answer))disclosures.push('<details class="turn-disclosure" id="turn-reply"'+(openSections.has('turn-reply')?' open':'')+'><summary>Agent 回答</summary><div class="turn-disclosure-body">'+E(dialogue.answer)+'</div></details>');
+    if(discussions.length)disclosures.push('<details class="turn-disclosure turn-discussions" id="turn-discussions"'+(openSections.has('turn-discussions')?' open':'')+'><summary>历史讨论 ('+discussions.length+')</summary><div class="turn-disclosure-body"><select class="ctrl-select discussion-select" aria-label="选择历史讨论">'+discussions.map(t=>'<option value="'+E(t.key)+'">'+E(optionOf(t))+'</option>').join('')+'</select><div class="discussion-reading"></div></div></details>');
+    if(disclosures.length)html+='<div class="turn-disclosures">'+disclosures.join('')+'</div>';
+    html+=concentricRings(turn);
+    if(!turn.runs.length)html+=turn.hasEdits?'<p class="turn-untested" role="note">已修改 '+turn.changedFiles+' 个文件，尚未运行测试</p>':'<p class="turn-empty-note">本轮无修改与测试</p>';
     host.innerHTML=html;
-    $('previous-dialogue').onclick=()=>{if(previous)selectTurn(previous.key);};
-    $('next-dialogue').onclick=()=>{if(next)selectTurn(next.key);};
     const discussionSelect=host.querySelector('.discussion-select');
     if(discussionSelect){
       discussionSelect.value=discussions.some(t=>t.key===priorSelection)?priorSelection:discussions.at(-1).key;
@@ -311,7 +370,7 @@
       };
       discussionSelect.onchange();
     }
-    if(turn.runs.length)bindRings(host,turn);
+    bindRings(host,turn);
   }
 
   function selectTurn(key){
@@ -327,36 +386,37 @@
 
   function renderAgent(){
     const host=$('agent-context');
-    if(!state.file){host.textContent='未选择文件';return;}
+    if(!state.file){host.textContent='点击文件以附加上下文';return;}
     const chip=document.createElement('button');
     const path=M.files.get(state.file)?.path||state.file;
+    chip.type='button';
     chip.className='file-chip';chip.textContent=path+' ×';chip.title='取消选择 '+path;
     chip.onclick=()=>$('clear-file').click();host.replaceChildren(chip);
   }
 
   function renderTimeline(){
-    const w=Math.max(600,$('timeline').clientWidth-18),left=68,right=16,span=w-left-right,a=view.range[0],b=view.range[1],scale=t=>left+(t-a)/(b-a||1)*span;
+    const w=Math.max(600,$('timeline').clientWidth-4),left=66,right=14,span=w-left-right,a=view.range[0],b=view.range[1],scale=t=>left+(t-a)/(b-a||1)*span;
     const key=[datasetKey,M.events.length,data.runs.length,data.claims.length,w,a,b,view.session].join('|');
     if(timelineBase?.key!==key){
       const runs=ReviewData.scoped(data,view),claims=data.claims.filter(c=>ReviewData.inRange(c,view));
-      let svg='<svg viewBox="0 0 '+w+' 78" role="group" aria-label="共享时间轴上的声明、执行和修改"><defs><clipPath id="timeline-clip"><rect x="'+(left-5)+'" y="0" width="'+(span+10)+'" height="78"/></clipPath></defs>';
-      [14,36,58].forEach((y,i)=>{svg+='<text x="4" y="'+(y+3)+'" class="chart-subtitle">'+['AI 声明','测试循环','文件修改'][i]+'</text><path d="M'+left+' '+y+'H'+(w-right)+'" stroke="#eef0f5"/>';});
-      for(let i=0;i<6;i++){const x=left+i/5*span;svg+='<path d="M'+x+' 6V65" stroke="#f3f4f7"/><text x="'+x+'" y="76" text-anchor="'+(i===0?'start':i===5?'end':'middle')+'" class="chart-subtitle">'+time(a+(b-a)*i/5)+'</text>';}
+      let svg='<svg viewBox="0 0 '+w+' 86" role="group" aria-label="声明、执行与文件修改时间轴"><defs><clipPath id="timeline-clip"><rect x="'+(left-5)+'" y="0" width="'+(span+10)+'" height="86"/></clipPath></defs>';
+      [16,42,66].forEach((y,i)=>{svg+='<text x="2" y="'+(y+3.5)+'" class="chart-subtitle">'+['AI 声明','测试循环','文件修改'][i]+'</text><path d="M'+left+' '+y+'H'+(w-right)+'" stroke="#e5e0d5"/>';});
+      for(let i=0;i<6;i++){const x=left+i/5*span;svg+='<path d="M'+x+' 8V72" stroke="#eeeadf"/><text x="'+x+'" y="83" text-anchor="'+(i===0?'start':i===5?'end':'middle')+'" class="chart-subtitle">'+time(a+(b-a)*i/5)+'</text>';}
       svg+='<g clip-path="url(#timeline-clip)"><g id="time-links" pointer-events="none"></g><g id="time-runs">';
-      for(const r of runs){const x=scale(r.time);svg+='<circle class="time-event" role="button" tabindex="0" data-time-run="'+E(r.id)+'" cx="'+x+'" cy="36" r="2.3" fill="#a9b5cb"><title>'+E(cycleLabel(r.id)??runLabel(r))+' · '+runLabel(r)+' · '+time(r.time)+' · '+r.items.length+' 个身份条目</title></circle>';}
+      for(const r of runs){const x=scale(r.time);svg+='<circle class="time-event" role="button" tabindex="0" data-time-run="'+E(r.id)+'" cx="'+x+'" cy="42" r="2.8" fill="#8faac6"><title>'+E(cycleLabel(r.id)??runLabel(r))+' · '+runLabel(r)+' · '+time(r.time)+' · '+r.items.length+' 实例</title></circle>';}
       svg+='</g>';
-      for(const c of claims){const x=scale(c.time);svg+='<path class="time-event" role="button" tabindex="0" data-time-claim="'+c.id+'" d="M'+x+' 9l4 5-4 5-4-5Z" fill="white" stroke="'+(c.candidates.length?'#8f94bc':'#bdad94')+'"><title>C'+(c.id+1)+' · '+c.reported_passes+' passed · '+c.candidates.length+' 个运行候选 · '+E(c.candidates.map(id=>cycleLabel(id)??id).join(' / '))+'\n'+time(c.time)+'</title></path>';}
-      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path d="M'+x+' '+(test?51:58)+'v6" stroke="'+(test?'#b4a5c5':'#a9bdbb')+'" stroke-width="1" opacity=".7"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
-      svg+='<path id="time-cursor" stroke="#6578a6" stroke-width="1" opacity=".5"/></g></svg>';
+      for(const c of claims){const x=scale(c.time);svg+='<path class="time-event" role="button" tabindex="0" data-time-claim="'+c.id+'" d="M'+x+' 11l4.5 5-4.5 5-4.5-5Z" fill="#fcfbf8" stroke="'+(c.candidates.length?'#2d5584':'#c85a32')+'" stroke-width="1.3"><title>C'+(c.id+1)+' · '+c.reported_passes+' passed · '+c.candidates.length+' 候选\n'+time(c.time)+'</title></path>';}
+      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path d="M'+x+' '+(test?59:66)+'v6" stroke="'+(test?'#567da8':'#c85a32')+'" stroke-width="1.2" opacity=".78"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
+      svg+='<path id="time-cursor" stroke="#1d4ed8" stroke-width="1.2" opacity=".65"/></g></svg>';
       const host=$('timeline');host.innerHTML=svg;
       host.onclick=e=>{const run=e.target.closest('[data-time-run]'),claim=e.target.closest('[data-time-claim]');if(run)selectRun(run.dataset.timeRun);else if(claim)selectClaim(claim.dataset.timeClaim);};
       timelineBase={key,runs,claims,runNodes:new Map([...host.querySelectorAll('[data-time-run]')].map(el=>[el.dataset.timeRun,el])),claimNodes:new Map([...host.querySelectorAll('[data-time-claim]')].map(el=>[Number(el.dataset.timeClaim),el])),selected:new Set(),highlighted:new Set()};
       const fullSpan=data.max-data.min||1,bins=Array(100).fill(0);
       for(const r of data.runs)if(view.session==='all'||r.session===view.session)bins[Math.min(99,Math.max(0,Math.floor((r.time-data.min)/fullSpan*100)))]++;
       const max=Math.max(1,...bins),xa=left+(a-data.min)/fullSpan*span,xb=left+(b-data.min)/fullSpan*span;
-      $('time-overview').innerHTML='<svg viewBox="0 0 '+w+' 20" aria-label="全时段运行密度与刷选范围"><text x="4" y="13" class="chart-subtitle">概览</text>'+bins.map((n,i)=>'<rect x="'+(left+i*span/100)+'" y="'+(17-n/max*14)+'" width="'+Math.max(.5,span/100-1)+'" height="'+(n/max*14)+'" fill="#d7deeb"/>').join('')+'<rect x="'+xa+'" y="1" width="'+Math.max(2,xb-xa)+'" height="17" fill="#7186b51c" stroke="#a6b5d0"/><path d="M'+xa+' 1v17M'+xb+' 1v17" stroke="#6b80b0" stroke-width="2"/></svg>';
+      $('time-overview').innerHTML='<svg viewBox="0 0 '+w+' 22" aria-label="全时段运行密度与刷选范围"><text x="6" y="14" class="chart-subtitle">概览</text>'+bins.map((n,i)=>'<rect x="'+(left+i*span/100)+'" y="'+(19-n/max*15)+'" width="'+Math.max(.6,span/100-1)+'" height="'+(n/max*15)+'" fill="#cfc9ba"/>').join('')+'<rect x="'+xa+'" y="1" width="'+Math.max(2,xb-xa)+'" height="20" fill="rgba(29,78,216,0.10)" stroke="#88a8f0"/><path d="M'+xa+' 1v20M'+xb+' 1v20" stroke="#1d4ed8" stroke-width="2"/></svg>';
       const overview=$('time-overview');let drag=null;
-      const position=e=>{const box=overview.getBoundingClientRect(),x=(e.clientX-box.left-9)/(box.width-18)*w;return Math.max(data.min,Math.min(data.max,data.min+(x-left)/span*fullSpan));};
+      const position=e=>{const box=overview.getBoundingClientRect(),x=(e.clientX-box.left)/box.width*w;return Math.max(data.min,Math.min(data.max,data.min+(x-left)/span*fullSpan));};
       overview.onpointerdown=e=>{drag=position(e);overview.setPointerCapture(e.pointerId);};
       overview.onpointermove=e=>{if(drag==null)return;const end=position(e);$('timeline-range').textContent=time(Math.min(drag,end))+' — '+time(Math.max(drag,end));};
       overview.onpointerup=e=>{if(drag==null)return;const start=drag;drag=null;const end=position(e);if(Math.abs(end-start)>fullSpan/200)setRange(start,end);};
@@ -367,56 +427,391 @@
     for(const id of new Set([...base.selected,...selected])){
       if(base.selected.has(id)===selected.has(id))continue;
       const node=base.runNodes.get(id);if(!node)continue;const isActive=selected.has(id);
-      node.setAttribute('r',isActive?'4':'2.3');node.setAttribute('fill',isActive?'#526ca6':'#a9b5cb');if(isActive)node.parentNode.append(node);
+      node.setAttribute('r',isActive?'4.4':'2.8');node.setAttribute('fill',isActive?'#1d4ed8':'#8faac6');if(isActive)node.parentNode.append(node);
     }
-    for(const id of new Set([...base.highlighted,...highlighted]))if(base.highlighted.has(id)!==highlighted.has(id))base.claimNodes.get(id)?.setAttribute('fill',highlighted.has(id)?'#7c82b8':'white');
+    for(const id of new Set([...base.highlighted,...highlighted]))if(base.highlighted.has(id)!==highlighted.has(id))base.claimNodes.get(id)?.setAttribute('fill',highlighted.has(id)?'#1d4ed8':'#fcfbf8');
     base.selected=selected;base.highlighted=highlighted;
     const selectionKey=[view.claim,...view.runIds].join('|');
     if(base.selectionKey!==selectionKey){
       base.selectionKey=selectionKey;let links='';
-      for(const c of linked)for(const id of c.candidates){const r=data.runById.get(id);if(!r||!ReviewData.inRange(r,view)||(!claim&&!selected.has(id)))continue;const x=scale(r.time),xx=scale(c.time);links+='<path d="M'+x+' 36Q'+((x+xx)/2)+' 18 '+xx+' 14" fill="none" stroke="#889bc3" stroke-dasharray="3 2"/>';}
+      for(const c of linked)for(const id of c.candidates){const r=data.runById.get(id);if(!r||!ReviewData.inRange(r,view)||(!claim&&!selected.has(id)))continue;const x=scale(r.time),xx=scale(c.time);links+='<path d="M'+x+' 42Q'+((x+xx)/2)+' 20 '+xx+' 16" fill="none" stroke="#1d4ed8" stroke-dasharray="3 2" opacity=".75"/>';}
       $('time-links').innerHTML=links;
     }
-    const cursor=scale(view.clock);$('time-cursor').setAttribute('d','M'+cursor+' 4V65');
+    const cursor=scale(view.clock);$('time-cursor').setAttribute('d','M'+cursor+' 6V72');
     const selectedRun=view.runIds.length===1&&data.runById.get(view.runIds[0]);
-    $('timeline-range').textContent=(selectedRun?(cycleLabel(selectedRun.id)??runLabel(selectedRun))+' · ':'')+base.runs.length+' 次运行 · '+base.claims.length+' 条声明';
+    const runTag=selectedRun?(cycleLabels.get(selectedRun.id)?'循环 '+cycleLabels.get(selectedRun.id).index:runLabel(selectedRun))+' · ':'';
+    $('timeline-range').textContent=runTag+base.runs.length+' 运行 · '+base.claims.length+' 声明';
+    const rangeZoomed=view.range[0]>data.min+1500||view.range[1]<data.max-1500;
+    const allBtn=$('time-all');if(allBtn)allBtn.disabled=!rangeZoomed;
   }
 
-  function renderDetail(agg){
-    const claim=data.claims.find(c=>c.id===view.claim),run=view.runIds.length===1?data.runById.get(view.runIds[0]):null;
-    let html='<div class="detail">';
-    $('detail-kind').textContent=state.file?'文件':view.cumulative?'累积播放':view.turn?'对话轮次':claim?'声明':run?'运行':'';
-    if(root.IslandFlow?.hasSelection())html+=root.IslandFlow.detail();
-    if(depthComposition){
-      $('detail-kind').textContent=state.file?'文件':state.depthSelection?.kind==='island'?'岛屿':'航道';
-    }else if(state.file){
-      const f=M.files.get(state.file),s=mapSnapshot?.stats.get(state.file);
-      html+='<div class="detail-path">'+E(f?.path??state.file)+'</div><div class="detail-meta">'+(f?.side==='test'?'测试文件':'项目文件')+' · 与左侧相同运行范围</div><div class="inspector-numbers"><div><strong>'+agg.filtered.length+'</strong><span>'+units+'</span></div><div><strong>'+new Set(agg.filtered.map(r=>r.run.id)).size+'</strong><span>关联运行</span></div></div>';
-      if(s)html+='<p class="detail-note">深度分布：'+s.histogram.map((n,i)=>n?(i===5?'未知':'D'+i)+' × '+n:'').filter(Boolean).join(' · ')+'</p>';
-      html+=instanceList(agg.filtered);
-      if(data.unit!=='instance'&&f){const d=TestEvidence.depth(f,info(),eventIndex,view.session,M);html+='<div class="inspector-section"><h3>源码层级依据</h3><p class="detail-note">'+E(d.reason)+'</p><pre>'+E(d.hits.join('\n'))+'</pre></div>';}
-    }else if(view.turn&&turnMap.has(view.turn)){
-      const turn=turnMap.get(view.turn);
-      html+='<div class="detail-path">'+E(M.sessions.get(turn.session)?.code??turn.session)+' · 第 '+turn.number+' 轮</div><div class="detail-meta">'+time(turn.start)+' — '+time(turn.end)+'</div><div class="inspector-numbers"><div><strong>'+turn.runs.length+'</strong><span>本轮运行</span></div><div><strong>'+(view.cumulative?turn.runs.reduce((n,r)=>n+r.items.length,0):agg.rows.length)+'</strong><span>'+units+'</span></div></div><p class="detail-note">'+(view.cumulative?'地图叠加所选时段起点至当前轮的 '+agg.selected.length+' 次运行（'+agg.rows.length+' 个条目）；相同测试重复运行会累加。下方列出当前轮运行。':'地图汇总本轮全部已记录运行；文件底座显示截至本轮末的可见文件。点左上某个循环，可进一步查看单次运行。')+'</p>';
-      if(!turn.runs.length)html+='<p class="detail-note">'+(view.cumulative?'本轮没有定位到测试运行；地图保留此前运行。':'本轮没有定位到测试运行，不使用其他轮次的运行代替。')+'</p>';
-      for(const r of turn.runs)html+='<button class="candidate-button" data-turn-detail-run="'+E(r.id)+'">'+E(cycleLabel(r.id)??runLabel(r))+' · '+runLabel(r)+'<br><span class="detail-note">'+r.items.length+' 个身份条目 · 未定位 '+r.missing+'</span></button>';
-    }else if(claim){
-      html+='<div class="detail-meta">C'+String(claim.id+1).padStart(3,'0')+' · '+time(claim.time)+'</div><h3 class="detail-claim">'+claim.reported_passes+' passed</h3><p class="detail-note">从 AI 回复提取的通过数量；以下关系为候选。</p><div class="inspector-section"><h3>'+claim.relation+' · '+claim.candidates.length+'</h3>';
-      if(!claim.candidates.length)html+='<p class="detail-note">未找到可关联候选；不回退为全部运行。</p>';
-      for(const id of claim.candidates){const r=data.runById.get(id);if(!r)continue;html+='<button class="candidate-button" data-candidate="'+E(id)+'" aria-pressed="'+view.runIds.includes(id)+'">'+E(cycleLabel(id)??runLabel(r))+' · '+runLabel(r)+' · '+time(r.time)+'<br><span class="detail-note">'+r.items.length+' 个身份条目 · 未定位 '+r.missing+'</span></button>';}
-      html+='</div><div class="inspector-section"><h3>原始定位</h3><p class="detail-path">'+E(claim.source?.source_id??'未提供')+'</p><p class="detail-note">第 '+E(claim.source?.line??'?')+' 行 · '+E(claim.turn_id)+'</p></div>';
-      if(run)html+=runSummary(run);
-    }else if(run){html+=runSummary(run)+instanceList(agg.filtered);}
-    else if(state.edge?.length){
-      const links=mapSnapshot?.activeRefs??TestEvidence.refs(M,info(),eventIndex,view.session);html+='<h3>引用依据</h3>';
-      for(const e of links.filter(e=>state.edge.includes(e.id)))html+='<div class="inspector-section"><p class="detail-path">'+E(e.source)+' → '+E(e.target)+'</p>'+e.evidence.map(ev=>'<pre>'+E(ev.excerpt)+'</pre>').join('')+'</div>';
-    }else if(!depthComposition){
-      html+='<div class="selection-empty">选择声明、运行或文件<div class="mini-rule"></div><span>◇ 时间轴：声明与执行关系<br>对话轮次详情：修改与测试循环</span></div><div class="inspector-section"><h3>当前数据范围</h3><p class="detail-note">'+agg.scope.length+' 次运行 · '+data.claims.filter(c=>ReviewData.inRange(c,view)).length+' 条声明<br>全部记录保留；空白表示未保存执行证据。</p></div>';
+  // All sources enter the same edit ledger. Prefer symbol patches, then structured
+  // line metrics, then a write-only record; never count the fallback twice.
+  const pathKey=path=>String(path??'').replaceAll('\\','/').toLowerCase();
+  const stamp=value=>typeof value==='number'?value:Date.parse(value);
+  function normalizeEdits(){
+    const source=activeBundle?.symbolEvidence,records=new Map();
+    const add=(path,event,raw={})=>{
+      const key=pathKey(path),at=stamp(raw.time??raw.at??event?.time);
+      if(!key||!Number.isFinite(at)||!M.files.has(key))return;
+      const symbols=source?.edits?.[event?.id]?.[key];
+      const seenLines=new Set();
+      const patches=symbols?.map(([name,lines])=>({name,lines:lines.filter(([number,line])=>{const id=number+'|'+line;if(seenLines.has(id))return false;seenLines.add(id);return true;}),date:time(at)}));
+      const lines=patches?.flatMap(p=>p.lines)??[];
+      const added=lines.filter(([,line])=>line.startsWith('+')).length;
+      const removed=lines.filter(([,line])=>line.startsWith('-')).length;
+      const known=lines.length>0||raw.added!=null||raw.removed!=null||raw.deleted!=null;
+      const record={key,time:at,session:raw.session??event?.session,turn:raw.turn??(event&&turnKey(event)),
+        added:lines.length?added:Math.max(0,Number(raw.added)||0),removed:lines.length?removed:Math.max(0,Number(raw.removed??raw.deleted)||0),known,
+        patches:patches??[{name:'文件级 / 未定位符号',lines:[],date:time(at)}]};
+      if(!patches)record.patches[0].metrics={added:record.added,removed:record.removed,known};
+      const id=key+'|'+at,prior=records.get(id);
+      if(!prior||(!prior.known&&known))records.set(id,record);
+    };
+    for(const event of M.events){
+      const paths=new Map();
+      for(const file of event.files??[])if(file.role==='edit'||event.type==='fileChange')paths.set(pathKey(file.path),file);
+      for(const path of event.editPaths??[])paths.set(pathKey(path),{});
+      for(const path of Object.keys(source?.edits?.[event.id]??{}))paths.set(pathKey(path),{});
+      for(const [path,raw] of paths)add(path,event,raw);
     }
+    for(const [key,file] of M.files)for(const [id,roles] of file.events??[])if(roles.has('edit'))add(key,M.byId.get(id));
+    const sources=[activeBundle?.writes,M.writes,data.writes,M.data.writes];
+    for(const writes of sources){
+      const entries=writes instanceof Map?[...writes]:Array.isArray(writes)?[[null,writes]]:Object.entries(writes??{});
+      for(const [turn,rows] of entries)for(const row of Array.isArray(rows)?rows:[]){
+        const raw=Array.isArray(row)?{time:row[0],path:row[1],event:row[2],turn}:row;
+        const event=M.byId.get(raw.event??raw.event_id)??turnMap.get(raw.turn??turn)?.events.find(e=>stamp(e.time)===stamp(raw.time));
+        add(raw.path??raw.file,event,{...raw,turn:raw.turn??turn,session:raw.session??turnMap.get(raw.turn??turn)?.session});
+      }
+    }
+    return [...records.values()].sort((a,b)=>a.time-b.time||a.key.localeCompare(b.key));
+  }
+  function aggregateEdits(records){
+    const result=new Map();
+    for(const record of records){
+      if(!result.has(record.key))result.set(record.key,{added:0,removed:0,lines:0,events:0,known:true});
+      const value=result.get(record.key);value.added+=record.added;value.removed+=record.removed;
+      value.lines+=record.added+record.removed;value.events++;value.known&&=record.known;
+    }
+    return result;
+  }
+  function editInScope(record){
+    if(view.session!=='all'&&record.session!==view.session)return false;
+    if(record.time<view.range[0]||record.time>Math.min(view.clock,view.range[1]))return false;
+    if(view.turn&&!view.cumulative)return record.turn===view.turn;
+    if(!view.turn&&view.runIds.length)return view.runIds.some(id=>{
+      const run=data.runById.get(id),turn=run&&turnMap.get(runTurn(run));
+      if(!turn||record.turn!==turn.key)return false;
+      const i=turn.runs.indexOf(run),previous=turn.runs[i-1];
+      return record.time>(previous?.time??-Infinity)&&record.time<=run.time;
+    });
+    return true;
+  }
+  const binsOf=rows=>{const bins=[0,0,0,0,0,0];for(const row of rows)bins[row.item.level??5]++;return bins;};
+  const uniqueRows=rows=>[...new Map(rows.map(row=>[instanceKeys.get(row.item)??row.run.id+'|'+row.run.items.indexOf(row.item),row])).values()];
+  const statusOf=row=>row.edited?(row.tests.length?'verified':'unverified'):'regression';
+  function couplingFile(key){
+    const file=M.files.get(key),edit=scopeEdits.get(key),tests=(renderScope?.filtered??[]).filter(row=>ReviewData.matchesFile(row.item,key));
+    return {key,name:file?.path??key,kind:'file',edited:!!edit,added:edit?.added??0,removed:edit?.removed??0,lines:edit?.lines??0,known:edit?.known??true,tests:uniqueRows(tests)};
+  }
+  function couplingSymbols(key){
+    const profile=symbolScope()(key),groups=new Map();
+    const get=name=>{if(!groups.has(name))groups.set(name,{key:name,name,kind:'symbol',edited:false,added:0,removed:0,lines:0,known:true,tests:[],patches:[]});return groups.get(name);};
+    for(const name of profile.snapshot??[])get(name);
+    for(const [name,changes] of profile.changes??[]){
+      const row=get(name);row.edited=true;row.patches=changes;
+      for(const change of changes)for(const [,line] of change.lines??[]){if(line[0]==='+')row.added++;else if(line[0]==='-')row.removed++;}
+      row.lines=row.added+row.removed;row.known=row.lines>0;
+      if(!row.lines&&changes.some(change=>change.metrics)){for(const change of changes){row.added+=change.metrics?.added??0;row.removed+=change.metrics?.removed??0;}row.lines=row.added+row.removed;row.known=changes.every(change=>change.metrics?.known);}
+    }
+    for(const test of couplingFile(key).tests){
+      const links=Object.entries(test.item.targets??{}).filter(([path])=>pathKey(path)===key);
+      if(M.files.get(key)?.side==='test')links.push([key,[null,nodeOf(test.item).split('::').slice(1).join('::')||'文件级 / 未定位符号']]);
+      for(const [,mapping] of links){
+        const name=mapping?.[1]||'文件级 / 未定位符号',matches=[...groups.keys()].filter(n=>n===name||n.split('.').at(-1)===name);
+        get(matches.length===1?matches[0]:name).tests.push(test);
+      }
+    }
+    if(scopeEdits.has(key)&&![...groups.values()].some(r=>r.edited)){
+      Object.assign(get('文件级 / 未定位符号'),scopeEdits.get(key),{edited:true});
+    }
+    return [...groups.values()].map(row=>({...row,tests:uniqueRows(row.tests)}));
+  }
+  function depthStrip(bins){
+    return '<span class="coupling-depth" aria-label="'+bins.map((n,i)=>(depthPalette.names[i]??'未知')+': '+n).join(' / ')+'">'+bins.map((n,i)=>n?'<i style="flex-grow:'+n+';background:'+depthPalette.colors[i]+'"></i>':'').join('')+'</span>';
+  }
+  function extractTestSnippet(text,identity){
+    if(!text)return null;
+    const rawName=String(identity||'').split('::').at(-1)?.split('[')[0]?.trim();
+    if(!rawName)return {startLine:1,text,sliced:false};
+    const lines=text.split(/\r?\n/);
+    const esc=rawName.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const pyRe=new RegExp('^(\\s*)(?:async\\s+)?def\\s+'+esc+'\\s*\\(');
+    let start=lines.findIndex(l=>pyRe.test(l));
+    if(start<0){
+      const jsRe=new RegExp('\\b'+esc+'\\b');
+      start=lines.findIndex(l=>jsRe.test(l));
+      if(start<0)return {startLine:1,text,sliced:false};
+      const from=Math.max(0,start-2),to=Math.min(lines.length,start+45);
+      return {startLine:from+1,text:lines.slice(from,to).join('\n'),sliced:true};
+    }
+    const baseIndent=(lines[start].match(/^(\s*)/)?.[1]??'').length;
+    let from=start;
+    while(from>0&&/^\s*@/.test(lines[from-1]))from--;
+    let end=start+1;
+    while(end<lines.length){
+      const line=lines[end];
+      if(line.trim()!==''){
+        const indent=(line.match(/^(\s*)/)?.[1]??'').length;
+        if(indent<=baseIndent&&!/^\s*[)\]}]/.test(line))break;
+      }
+      end++;
+    }
+    while(end>start+1&&lines[end-1].trim()==='')end--;
+    return {startLine:from+1,text:lines.slice(from,end).join('\n'),sliced:true};
+  }
+  function renderDiffCode(patches){
+    const valid=(patches??[]).filter(p=>p.lines?.length);
+    if(!valid.length)return '<div class="ev-empty">当前范围暂无此符号的行级代码改动</div>';
+    return valid.map(p=>
+      (valid.length>1?'<div class="ev-patch-label">'+E(p.date)+'</div>':'')+
+      '<div class="code-view">'+p.lines.map(([num,line])=>{
+        const cls=line[0]==='+'?' is-added':line[0]==='-'?' is-removed':'';
+        return '<div class="code-line'+cls+'"><span class="code-gutter">'+E(num)+'</span><span class="code-text">'+E(line)+'</span></div>';
+      }).join('')+'</div>'
+    ).join('');
+  }
+  function renderSourceCode(text,startLine=1,{highlightAssert=false}={}){
+    if(!text)return '<div class="ev-empty">暂无测试源码快照</div>';
+    const lines=text.split(/\r?\n/);
+    return '<div class="code-view">'+lines.map((line,i)=>{
+      const isAssert=highlightAssert&&/^\s*(assert\b|pytest\.raises|self\.assert|expect\()/.test(line);
+      return '<div class="code-line'+(isAssert?' is-assert':'')+'"><span class="code-gutter">'+(startLine+i)+'</span><span class="code-text">'+E(line)+'</span></div>';
+    }).join('')+'</div>';
+  }
+  function testShortName(item){
+    const parts=String(item.identity||'').split('::');
+    return parts.length>1?parts.slice(1).join('::'):(item.identity||item.file);
+  }
+  function openEvidenceModal(filePath,row,initialIndex=null){
+    const modal=$('evidence-modal');
+    if(!modal)return;
+    const tests=row.tests??[];
+    const failCount=tests.filter(t=>failed(t.item)).length;
+    let activeIdx=initialIndex!=null&&initialIndex>=0&&initialIndex<tests.length?initialIndex:
+      tests.findIndex(t=>failed(t.item));
+    if(activeIdx<0&&tests.length){
+      activeIdx=tests.reduce((best,t,i)=>((t.item.level??-1)>(tests[best].item.level??-1)?i:best),0);
+    }
+    let showFullFile=false;
+    const diffBadge=row.added||row.removed?'<span class="ev-badge is-edit">+'+row.added+' / -'+row.removed+'</span>':'';
+    const failBadge=failCount?'<span class="ev-badge is-fail">'+failCount+' 失败</span>':'';
+    const testBadge='<span class="ev-badge">'+tests.length+' 测试</span>';
+    modal.innerHTML='<div class="ev-modal-head"><div class="ev-modal-title-group"><span class="ev-modal-symbol" title="'+E(row.name)+'">'+E(row.name)+'</span><span class="ev-modal-path" title="'+E(filePath)+'">'+E(filePath)+'</span></div><div class="ev-modal-badges">'+diffBadge+failBadge+testBadge+'</div><button type="button" class="btn" id="ev-modal-close">关闭</button></div>'+
+      '<div class="ev-modal-body">'+
+        '<section class="ev-pane"><div class="ev-pane-head"><h3>代码改动</h3><span class="meta-mono">'+(row.patches?.filter(p=>p.lines?.length).length?row.patches.filter(p=>p.lines?.length).length+' 次修改':'无改动')+'</span></div><div class="ev-code-scroll">'+renderDiffCode(row.patches)+'</div></section>'+
+        '<section class="ev-pane"><div class="ev-pane-head"><h3>关联测试</h3><button type="button" class="btn btn-sm" id="ev-toggle-full" hidden>查看完整文件</button></div>'+
+          (tests.length?'<div class="ev-test-tabs">'+tests.map((t,i)=>{
+            const isFail=failed(t.item),dotColor=isFail?'#c8372d':depthPalette.colors[t.item.level??5];
+            return '<button type="button" class="ev-test-tab'+(isFail?' is-failed':'')+'" data-ev-tab="'+i+'" aria-pressed="'+(i===activeIdx)+'"><i style="background:'+dotColor+'"></i>'+E(short(testShortName(t.item),28))+'</button>';
+          }).join('')+'</div><div class="ev-test-subbar"><span class="ev-test-subbar-info" id="ev-test-info"></span></div><div class="ev-fail-proof" id="ev-fail-proof" hidden></div><div class="ev-code-scroll" id="ev-test-code"></div>':'<div class="ev-code-scroll"><div class="ev-empty">当前范围无关联测试</div></div>')+
+        '</section></div>';
+    modal.querySelector('#ev-modal-close').onclick=()=>modal.close();
+    modal.onclick=e=>{if(e.target===modal)modal.close();};
+    const renderActiveTest=()=>{
+      if(!tests.length)return;
+      const {run,item}=tests[activeIdx];
+      modal.querySelectorAll('[data-ev-tab]').forEach(btn=>btn.setAttribute('aria-pressed',String(Number(btn.dataset.evTab)===activeIdx)));
+      const depthName=depthPalette.names[item.level??5]??'未知';
+      const infoText=[item.identity,cycleLabel(run.id)??runLabel(run),depthName,resultNames[item.result]??item.result].filter(Boolean).join(' · ');
+      const infoEl=modal.querySelector('#ev-test-info');if(infoEl){infoEl.textContent=infoText;infoEl.title=infoText;}
+      const proofEl=modal.querySelector('#ev-fail-proof');
+      if(proofEl){
+        const proof=failed(item)&&run.check?.proof?run.check.proof:'';
+        proofEl.hidden=!proof;
+        proofEl.textContent=proof;
+      }
+      const source=M.data.testSources?.[item.file]??M.data.testSources?.[pathKey(item.file)];
+      const snippet=source?.text?extractTestSnippet(source.text,item.identity):null;
+      const toggleBtn=modal.querySelector('#ev-toggle-full');
+      if(toggleBtn){
+        toggleBtn.hidden=!snippet?.sliced;
+        toggleBtn.textContent=showFullFile?'仅看当前测试':'查看完整文件';
+      }
+      const codeHost=modal.querySelector('#ev-test-code');
+      if(codeHost){
+        if(!source?.text)codeHost.innerHTML='<div class="ev-empty">暂无测试源码快照</div>';
+        else if(showFullFile||!snippet)codeHost.innerHTML=renderSourceCode(source.text,1,{highlightAssert:true});
+        else codeHost.innerHTML=renderSourceCode(snippet.text,snippet.startLine,{highlightAssert:true});
+      }
+    };
+    modal.querySelectorAll('[data-ev-tab]').forEach(btn=>btn.onclick=()=>{activeIdx=Number(btn.dataset.evTab);showFullFile=false;renderActiveTest();});
+    const toggleBtn=modal.querySelector('#ev-toggle-full');
+    if(toggleBtn)toggleBtn.onclick=()=>{showFullFile=!showFullFile;renderActiveTest();};
+    renderActiveTest();
+    if(!modal.open)modal.showModal();
+  }
+  function symbolEvidenceHTML(row){
+    const hasDiff=row.patches?.some(p=>p.lines?.length);
+    const tests=row.tests??[];
+    return '<div class="evidence-inline-head"><span class="evidence-inline-title" title="'+E(row.name)+'">'+E(row.name)+'</span><button type="button" class="btn btn-sm btn-primary" data-open-modal>放大对照</button></div>'+
+      (hasDiff?'<div class="evidence-inline-code">'+renderDiffCode(row.patches)+'</div>':'')+
+      (tests.length?'<div class="evidence-test-pills">'+tests.map((test,i)=>{
+        const isFail=failed(test.item),dotColor=isFail?'#c8372d':depthPalette.colors[test.item.level??5];
+        const meta=(isFail?'失败':depthPalette.names[test.item.level??5]??'未知');
+        return '<button type="button" class="evidence-test-pill'+(isFail?' is-failed':'')+'" data-symbol-test="'+i+'" title="'+E(executionLabel(test))+'"><i class="pill-dot" style="background:'+dotColor+'"></i><span class="pill-name">'+E(testShortName(test.item))+'</span><span class="pill-meta">'+meta+'</span></button>';
+      }).join('')+'</div>':'<p class="detail-note">无关联测试记录</p>');
+  }
+  function renderDetail(){
+    const island=state.depthSelection?.kind==='island'?M.atlas.byGroup.get(state.depthSelection.key):null;
+    const level=state.file?3:island?2:1;
+    const visible=[...(mapSnapshot?.stats.keys()??[])];
+    const keys=state.file?[state.file]:visible.filter(key=>!island||M.files.get(key)?.atlasGroup===island.name);
+    let rows=level===3?couplingSymbols(state.file).filter(row=>row.edited||row.tests.length):keys.map(couplingFile).filter(row=>row.edited||row.tests.length);
+    if(level===1){
+      const islands=new Map();
+      for(const row of rows){
+        const group=M.files.get(row.key)?.atlasGroup;if(!group)continue;
+        if(!islands.has(group))islands.set(group,{key:group,name:M.atlas.byGroup.get(group)?.label??group,kind:'island',edited:false,added:0,removed:0,lines:0,known:true,tests:[]});
+        const entry=islands.get(group);entry.edited||=row.edited;entry.added+=row.added;entry.removed+=row.removed;entry.lines+=row.lines;entry.known&&=row.known;entry.tests.push(...row.tests);
+        entry.risk||=row.edited&&!row.tests.length;
+      }
+      rows=[...islands.values()].map(row=>({...row,tests:uniqueRows(row.tests)}));
+    }
+    const status=row=>row.risk?'unverified':statusOf(row);
+    if(level!==3){
+      rows.sort((a,b)=>({unverified:0,verified:1,regression:2}[status(a)]-({unverified:0,verified:1,regression:2}[status(b)]))||b.lines-a.lines||a.name.localeCompare(b.name));
+    }
+    const units=level===3?rows:keys.filter(key=>M.files.get(key)?.side==='product').map(couplingFile);
+    const edited=units.filter(row=>row.edited),verified=edited.filter(row=>row.tests.length),risk=edited.length-verified.length;
+    const tests=uniqueRows(keys.flatMap(key=>couplingFile(key).tests)),bins=binsOf(tests);
+    const added=edited.reduce((n,row)=>n+row.added,0),removed=edited.reduce((n,row)=>n+row.removed,0);
+    const parentGroup=state.file?M.files.get(state.file)?.atlasGroup:null;
+    const parentLabel=parentGroup?M.atlas.byGroup.get(parentGroup)?.label??parentGroup:'';
+    const label=level===3?M.files.get(state.file)?.path:island?.label??'';
+    $('detail-kind').textContent=['','总览','单岛','单文件'][level];
+    const breadcrumb=level===1?'':'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span>'+(level===3&&parentLabel?'<button type="button" data-coupling-parent>'+E(short(parentLabel,18))+'</button><span>/</span>':'')+'<strong>'+E(label)+'</strong></div>';
+    const compactNum=n=>n>=10000?(n/1000).toFixed(1).replace(/\.0$/,'')+'k':String(n);
+    const editSub=added||removed?'+'+compactNum(added)+'/-'+compactNum(removed):'';
+    const editTitle=added||removed?'+'+added+' / -'+removed:'';
+    let html='<div class="detail coupling-panel" data-coupling-level="'+level+'">'+breadcrumb+
+      '<section class="coupling-summary" aria-label="耦合摘要"><div><small>'+(level===3?'修改符号':'修改文件')+'</small><strong>'+edited.length+'</strong>'+(editSub?'<span title="'+editTitle+'">'+editSub+'</span>':'')+'</div><div><small>已测率</small><strong>'+(edited.length?Math.round(100*verified.length/edited.length)+'%':'—')+'</strong>'+(edited.length?'<span>'+verified.length+'/'+edited.length+'</span>':'')+'</div><div class="'+(risk?'is-risk':'')+'"><small>未测风险</small><strong>'+risk+'</strong></div><div><small>测试实例</small><strong>'+tests.length+'</strong>'+depthStrip(bins)+'</div></section>';
+    const bars=rows,testMax=Math.max(1,...bars.map(row=>row.tests.length)),editMax=Math.max(1,...bars.map(row=>row.lines));
+    const barGap=bars.length>24?'1px':bars.length>14?'2px':bars.length>8?'3px':'5px';
+    const barDensity=(bars.length>8?' is-dense':'')+(bars.length>20?' is-ultra':'');
+    const defaultReadout='↑ '+testMax+' · ↓ '+editMax+' 行';
+    if(bars.length){
+      html+='<section class="coupling-mirror"><div class="section-head-row"><h3>测试 ↑ / 修改 ↓</h3><span class="mirror-readout" data-mirror-readout>'+defaultReadout+'</span></div><div class="coupling-bars-frame"><div class="coupling-bars'+barDensity+'" style="--bar-count:'+bars.length+';--bar-gap:'+barGap+'">'+bars.map((row,i)=>{
+        const color='#d97706';
+        const shortName=row.name.split('/').at(-1);
+        const failCount=row.tests.filter(t=>failed(t.item)).length;
+        const passBins=binsOf(row.tests.filter(t=>!failed(t.item)));
+        const readout=short(shortName,16)+' · ↑'+row.tests.length+(failCount?' ('+failCount+'失败)':'')+' · '+(row.lines?'↓'+row.lines+'行':row.edited?'已改':'↓0');
+        const tip=E(row.name)+' · 测试 '+row.tests.length+(failCount?' · '+failCount+' 失败':'')+' · +'+row.added+'/-'+row.removed;
+        const testBar=row.tests.length?'<span class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+100*row.tests.length/testMax+'%">'+passBins.map((n,d)=>n?'<i style="flex-grow:'+n+';background:'+depthPalette.colors[d]+'"></i>':'').join('')+(failCount?'<i style="flex-grow:'+failCount+';background:#c8372d"></i>':'')+'</span>':'';
+        const editBar=(row.lines||row.edited)?'<i class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+(row.lines?100*row.lines/editMax:6)+'%;background:'+color+'"></i>':'';
+        return '<div class="coupling-bar" data-bar-idx="'+i+'" data-readout="'+E(readout)+'"><span class="coupling-test-half">'+testBar+'</span><span class="coupling-edit-half">'+editBar+'</span><span class="coupling-bar-name" data-coupling-row="'+i+'" title="'+tip+'">'+E(short(shortName,8))+'</span></div>';
+      }).join('')+'</div></div></section>';
+    }
+    const totalBricks=rows.reduce((sum,row)=>sum+row.tests.length,0);
+    const brickDensity=totalBricks>200?' is-micro':totalBricks>80?' is-compact':'';
+    if(level===3)html+='<div class="symbol-focus-bar" data-symbol-focus hidden></div>';
+    html+='<section class="brick-section"><div class="section-head-row"><h3>pytest 实例</h3><span class="brick-readout" data-brick-readout>共 '+totalBricks+' 块</span></div>';
+    if(totalBricks){
+      html+='<div class="brick-wall'+brickDensity+'" data-brick-wall>'+rows.map((row,i)=>{
+        if(!row.tests.length)return '';
+        return '<div class="brick-cluster" data-brick-cluster="'+i+'" title="'+E(row.name)+'">'+row.tests.map((t,ti)=>{
+          const isFail=failed(t.item),depth=depthPalette.names[t.item.level??5]??'未知';
+          const bColor=isFail?'#c8372d':depthPalette.colors[t.item.level??5];
+          const bReadout=short(testShortName(t.item),20)+' · '+(isFail?'失败':depth);
+          return '<button type="button" class="pytest-brick'+(isFail?' is-failed':'')+'" data-brick-sym="'+i+'" data-brick-test="'+ti+'" data-brick-info="'+E(bReadout)+'" style="--brick-color:'+bColor+'" title="'+E(row.name+' ← '+executionLabel(t))+'" aria-label="'+E(bReadout)+'"></button>';
+        }).join('')+'</div>';
+      }).join('')+'</div>';
+    }else{
+      html+='<p class="detail-note">当前范围无 pytest 实例</p>';
+    }
+    html+='</section>';
     html+='</div>';$('detail').innerHTML=html;
-    $('detail').querySelectorAll('[data-candidate]').forEach(el=>el.onclick=()=>selectRun(el.dataset.candidate,true));
-    $('detail').querySelectorAll('[data-turn-detail-run]').forEach(el=>el.onclick=()=>selectRun(el.dataset.turnDetailRun));
-    $('detail').querySelectorAll('[data-open-instance]').forEach(el=>el.onclick=()=>{view.item=el.dataset.openInstance;render();});
+    const backBtn=$('detail').querySelector('[data-coupling-back]');if(backBtn)backBtn.onclick=()=>{clearDepth();selectFile(null);};
+    const parent=$('detail').querySelector('[data-coupling-parent]');if(parent)parent.onclick=()=>selectDepth('island',M.files.get(state.file).atlasGroup);
+    const readoutEl=$('detail').querySelector('[data-mirror-readout]');
+    const barsWrap=$('detail').querySelector('.coupling-bars');
+    const barEls=[...$('detail').querySelectorAll('.coupling-bar')];
+    const brickWall=$('detail').querySelector('[data-brick-wall]');
+    const brickReadout=$('detail').querySelector('[data-brick-readout]');
+    const focusHost=$('detail').querySelector('[data-symbol-focus]');
+    const defaultBrickText='共 '+totalBricks+' 块';
+    let lockedIdx=null;
+    const syncHighlight=(hoverIdx=null)=>{
+      const active=hoverIdx!=null?hoverIdx:lockedIdx;
+      const has=active!=null;
+      barsWrap?.classList.toggle('has-focus',has);
+      barEls.forEach((b,i)=>{
+        b.classList.toggle('is-active',lockedIdx===i);
+        b.classList.toggle('is-linked',hoverIdx===i);
+      });
+      if(brickWall){
+        brickWall.classList.toggle('has-focus',has);
+        brickWall.querySelectorAll('[data-brick-cluster]').forEach(cl=>{
+          cl.classList.toggle('is-highlighted',Number(cl.dataset.brickCluster)===active);
+        });
+      }
+    };
+    const renderFocusBar=()=>{
+      if(!focusHost)return;
+      if(lockedIdx==null){focusHost.hidden=true;focusHost.innerHTML='';return;}
+      const row=rows[lockedIdx];
+      const failCount=row.tests.filter(t=>failed(t.item)).length;
+      const metaParts=[row.tests.length+' 测试'];
+      if(failCount)metaParts.push(failCount+' 失败');
+      if(row.added||row.removed)metaParts.push('+'+row.added+'/-'+row.removed);
+      focusHost.hidden=false;
+      focusHost.innerHTML='<div class="symbol-focus-info"><span class="symbol-focus-name" title="'+E(row.name)+'">'+E(row.name)+'</span><span class="symbol-focus-meta">'+metaParts.join(' · ')+'</span></div><div class="symbol-focus-actions"><button type="button" class="btn btn-sm btn-primary" data-focus-open>放大对照</button><button type="button" class="btn btn-sm" data-focus-clear aria-label="取消聚焦">×</button></div>';
+      focusHost.querySelector('[data-focus-open]').onclick=()=>openEvidenceModal(label,row);
+      focusHost.querySelector('[data-focus-clear]').onclick=()=>{lockedIdx=null;renderFocusBar();syncHighlight(null);};
+    };
+    barEls.forEach((bar,i)=>{
+      const show=()=>{if(readoutEl){readoutEl.textContent=bar.dataset.readout;readoutEl.classList.add('is-hover');}syncHighlight(i);};
+      const reset=()=>{if(readoutEl){readoutEl.textContent=lockedIdx!=null?barEls[lockedIdx].dataset.readout:defaultReadout;readoutEl.classList.toggle('is-hover',lockedIdx!=null);}syncHighlight(null);};
+      const pick=()=>{
+        const row=rows[i];
+        if(row.kind==='island'){selectDepth('island',row.key);return;}
+        if(row.kind==='file'){selectFile(row.key);return;}
+        if(lockedIdx===i){openEvidenceModal(label,row);return;}
+        lockedIdx=i;renderFocusBar();syncHighlight(null);
+        if(readoutEl){readoutEl.textContent=bar.dataset.readout;readoutEl.classList.add('is-hover');}
+      };
+      bar.querySelectorAll('.bar-hit,.coupling-bar-name').forEach(hit=>{
+        hit.onmouseenter=show;hit.onfocus=show;hit.onmouseleave=reset;hit.onblur=reset;hit.onclick=pick;
+      });
+    });
+    $('detail').querySelectorAll('.pytest-brick').forEach(brick=>{
+      const symIdx=Number(brick.dataset.brickSym),testIdx=Number(brick.dataset.brickTest);
+      const isFail=brick.classList.contains('is-failed');
+      const show=()=>{
+        if(brickReadout){brickReadout.textContent=brick.dataset.brickInfo;brickReadout.classList.toggle('is-fail',isFail);brickReadout.classList.toggle('is-hover',!isFail);}
+        if(readoutEl&&barEls[symIdx]){readoutEl.textContent=barEls[symIdx].dataset.readout;readoutEl.classList.add('is-hover');}
+        syncHighlight(symIdx);
+      };
+      const reset=()=>{
+        if(brickReadout){brickReadout.textContent=defaultBrickText;brickReadout.classList.remove('is-fail','is-hover');}
+        if(readoutEl){readoutEl.textContent=lockedIdx!=null?barEls[lockedIdx].dataset.readout:defaultReadout;readoutEl.classList.toggle('is-hover',lockedIdx!=null);}
+        syncHighlight(null);
+      };
+      brick.onmouseenter=show;brick.onfocus=show;brick.onmouseleave=reset;brick.onblur=reset;
+      brick.onclick=()=>{
+        const row=rows[symIdx];
+        if(level===3){openEvidenceModal(label,row,testIdx);return;}
+        if(row.kind==='file'){
+          const filePatches=couplingSymbols(row.key).flatMap(s=>s.patches??[]).filter(p=>p.lines?.length);
+          openEvidenceModal(row.name,{...row,patches:filePatches},testIdx);
+          return;
+        }
+        const t=row.tests[testIdx];
+        openEvidenceModal(t?.item.file??row.name,{...row,patches:[]},testIdx);
+      };
+    });
     bindFiles($('detail'));
   }
 
@@ -447,44 +842,13 @@
 
   function symbolScope(){
     const source=activeBundle?.symbolEvidence??(datasetKey==='sts2'?root.STS2_SYMBOL_EVIDENCE:null);
-    const writesSource=activeBundle?.writes??(datasetKey==='sts2'?root.REVIEW_WRITES:null);
-    const windows=new Map();
-    const cycleScope=!view.turn&&view.runIds.length>0;
-    if(cycleScope)for(const id of view.runIds){
-      const run=data.runById.get(id),key=run&&runTurn(run),turn=key&&turnMap.get(key);
-      if(!turn)continue;
-      const previous=turn.runs[turn.runs.indexOf(run)-1];
-      if(!windows.has(key))windows.set(key,[]);
-      windows.get(key).push([previous?Date.parse(previous.start):-Infinity,Date.parse(run.start)]);
-    }
-    const modified=new Map();
-    for(const turn of turnMap.values()){
-      if(view.session!=='all'&&turn.session!==view.session)continue;
-      const cycles=windows.get(turn.key);
-      if(cycleScope&&!cycles||!cycleScope&&view.turn&&!view.cumulative&&view.turn!==turn.key)continue;
-      const inWindow=at=>{
-        const t=Date.parse(at);
-        return cycles?cycles.some(([a,b])=>a<t&&t<=b):t>=view.range[0]&&t<=view.clock;
-      };
-      const entry=path=>{
-        const key=path.replaceAll('\\','/').toLowerCase();
-        if(!modified.has(key))modified.set(key,new Map());
-        return modified.get(key);
-      };
-      const add=(path,name,date,lines)=>{
-        const changes=entry(path);
-        if(!changes.has(name))changes.set(name,[]);
-        changes.get(name).push({date:time(date),lines});
-      };
-      for(const event of turn.events){
-        if(event.type!=='fileChange'||!inWindow(event.time))continue;
-        for(const path of event.editPaths){
-          const raw=source?.edits?.[event.id]?.[path.toLowerCase()]??[['文件级改动',[]]];
-          for(const [name,lines] of raw)add(path,name,event.time,lines);
-        }
-      }
-      if(!activeBundle?.symbolEvidence){
-        for(const [at,path] of writesSource?.[turn.key]??[])if(inWindow(at))add(path,'文件级改动',at,[]);
+    const cycleScope=!view.turn&&view.runIds.length>0,modified=new Map();
+    for(const record of editRecords.filter(editInScope)){
+      if(!modified.has(record.key))modified.set(record.key,new Map());
+      const changes=modified.get(record.key);
+      for(const patch of record.patches){
+        if(!changes.has(patch.name))changes.set(patch.name,[]);
+        changes.get(patch.name).push(patch);
       }
     }
     const run=cycleScope&&view.runIds.length===1?data.runById.get(view.runIds[0]):null;
@@ -499,9 +863,10 @@
   }
 
   function showExecution(host,{run,item}){
+    const source=M.data.testSources?.[item.file]??M.data.testSources?.[pathKey(item.file)];
     host.innerHTML='<div class="detail-path">'+E(item.identity)+'</div><div class="detail-meta">'+
-      E([cycleLabel(run.id),runLabel(run),time(run.time),resultNames[item.result]??item.result,tierNames[item.tier]??item.tier].filter(Boolean).join(' · '))+
-      '</div>'+instanceSource(item);
+      E([cycleLabel(run.id),runLabel(run),time(run.time),resultNames[item.result]??item.result].filter(Boolean).join(' · '))+
+      '</div>'+instanceSource(item)+'<details open><summary>测试源码</summary><pre>'+E(source?.text??'源码缺失')+'</pre></details>';
     bindFiles(host);
     host.scrollIntoView({block:'nearest'});
   }
@@ -532,6 +897,7 @@
     M.mapScope=TestEvidence.mapScope(M);
     depthCeiling=TestEvidence.depthCeiling(M.mapScope);
     data=ReviewData.build(M,bundle.pytestDepth??null);
+    instanceKeys=new WeakMap(data.runs.flatMap(run=>run.items.map((item,index)=>[item,run.id+'|'+index])));
     if(!Number.isFinite(data.min)){const now=Date.now();data.min=now-1000;data.max=now;}
     if(data.max<=data.min)data.max=data.min+1000;
 
@@ -568,15 +934,13 @@
       const turn=turnMap.get(c.turn_id);
       if(turn){turn.claims.push(c);turn.end=Math.max(turn.end,c.time);}
     }
+    editRecords=normalizeEdits();
     cycleLabels=new Map();
     for(const turn of turnMap.values()){
-      const writesSource=activeBundle?.writes??(datasetKey==='sts2'?root.REVIEW_WRITES:null);
-      const writes=writesSource?.[turn.key]??[];
-      const paths=new Set();
-      for(const event of turn.events)if(event.type==='fileChange')for(const file of event.files??[])if(file.path)paths.add(file.path.replace(/\\/g,'/').toLowerCase());
-      for(const [,path] of writes)if(path)paths.add(path.replace(/\\/g,'/').toLowerCase());
+      const records=editRecords.filter(record=>record.turn===turn.key),paths=new Set(records.map(record=>record.key));
+      for(const event of turn.events)if(event.type==='fileChange')for(const file of event.files??[])if(file.path)paths.add(pathKey(file.path));
       turn.changedFiles=paths.size;
-      turn.hasEdits=turn.events.some(e=>e.type==='fileChange')||writes.length>0;
+      turn.hasEdits=turn.events.some(e=>e.type==='fileChange')||records.length>0;
       turn.kind=turn.hasEdits||turn.runs.length>0?'effective':'discussion';
       turn.runs.sort((a,b)=>Date.parse(a.start)-Date.parse(b.start)||a.time-b.time||String(a.id).localeCompare(String(b.id)));
       turn.runs.forEach((r,i)=>cycleLabels.set(r.id,{turn,index:i+1}));
@@ -584,18 +948,22 @@
 
     [...turnMap.values()].filter(t=>t.kind==='effective').sort(completionOrder).forEach((turn,i)=>{turn.mergedNumber=i+1;});
 
-    flatHistory=data.unit==='instance'&&(()=>{
-      const fullView={...view,session:'all',range:[data.min,data.max],runIds:[],turn:null,claim:null,clock:data.max};
-      const fullCutoff=()=>({index:Math.max(0,chronological.length-1),event:{time:new Date(data.max).toISOString()},seq:chronological,cursor:Math.max(0,chronological.length-1),label:time(data.max)});
-      const snapshot=ReviewData.mapStats(data,fullView,{M,eventIndex,mapCutoffInfo:fullCutoff});
-      const groups=new Set([...snapshot.stats.values()].filter(entry=>M.data.sharedWorkspace||entry.count>0).map(entry=>entry.file.atlasGroup));
-      return {groups,routes:root.MapDepthFlow.prepare(snapshot.aggregate.rows,snapshot.stats).routes};
+    flatHistory=(()=>{
+      // Build once per loaded model, without inheriting any UI/playback filters.
+      const terminalTime=Math.max(data.max,...data.runs.map(run=>run.time));
+      const fullView={session:'all',range:[-Infinity,Infinity],runIds:[],turn:null,claim:null,clock:terminalTime,level:null,basis:null,item:null};
+      const fullCutoff=()=>({index:Math.max(0,chronological.length-1),event:{time:new Date(terminalTime).toISOString()},seq:chronological,cursor:Math.max(0,chronological.length-1),label:time(terminalTime)});
+      const snapshot=data.unit==='instance'?ReviewData.mapStats(data,fullView,{M,eventIndex,mapCutoffInfo:fullCutoff}):TestEvidence.metrics(M,fullCutoff(),eventIndex,'all');
+      // Deleted and never-tested files still reserve a terminal slot.
+      for(const [key,file] of M.files)if(!snapshot.stats.has(key))snapshot.stats.set(key,{file,count:0});
+      const groups=new Set(M.atlas.groups.map(group=>group.name));
+      return {groups,stats:snapshot.stats,routes:snapshot.aggregate&&root.MapDepthFlow?root.MapDepthFlow.prepare(snapshot.aggregate.rows,snapshot.stats).routes:[]};
     })();
 
     const sessionEl=$('review-session');
     const canImportChat=datasetKey.startsWith('ws:')&&Boolean(root.TraceAtlasOnline?.importChatDialog);
-    sessionEl.innerHTML='<option value="all">全部会话 · 按时间合并</option>'+[...M.sessions.values()].map(s=>{
-      const label=M.data.sharedWorkspace&&s.title?s.code+' · '+short(s.title,22):s.code;
+    sessionEl.innerHTML='<option value="all">全部会话</option>'+[...M.sessions.values()].map(s=>{
+      const label=M.data.sharedWorkspace&&s.title?s.code+' · '+short(s.title,16):s.code;
       return '<option value="'+E(s.id)+'" title="'+E(s.title||s.code)+'">'+E(label)+'</option>';
     }).join('')+(canImportChat?'<option value="__import_chat__">导入桌面聊天 (.json)…</option>':'');
 
@@ -659,13 +1027,17 @@
     setRange(data.min,data.max);
   };
   $('review-reset').onclick=()=>{manualTurn=null;stop();clearDepth();Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});state.file=null;state.edge=null;state.mapBox=null;$('review-session').value='all';render();};
-  $('clear-selection').onclick=()=>{stop();clearDepth();manualTurn=null;view.turn=null;view.cumulative=false;view.runIds=[];view.claim=null;view.item=null;view.clock=view.range[1];state.file=null;state.edge=null;render();};
+  $('clear-selection').onclick=()=>{
+    stop();
+    if(state.file||state.edge||state.depthSelection){clearDepth();state.file=null;state.edge=null;view.item=null;render();return;}
+    clearDepth();manualTurn=null;view.turn=null;view.cumulative=false;view.runIds=[];view.claim=null;view.item=null;view.range=[data.min,data.max];view.clock=data.max;state.file=null;state.edge=null;render();
+  };
   $('clear-file').onclick=()=>selectFile(null);
   if($('map-fit'))$('map-fit').onclick=()=>{state.mapBox=null;render();};
   ['show-refs','show-types'].forEach(id=>{if($(id))$(id).onchange=render;});
   document.querySelectorAll('[data-map-mode]').forEach(el=>el.onclick=()=>{clearDepth();state.mapMode=el.dataset.mapMode;state.mapBox=null;render();});
-  $('map-zoom').onclick=()=>{$('map-zoom').closest('.panel').classList.toggle('is-zoomed');render();};
-  $('inspector-toggle').onclick=()=>{document.body.classList.toggle('inspector-collapsed');};
+  $('map-zoom').onclick=()=>{const zoomed=$('map-zoom').closest('.panel').classList.toggle('is-zoomed');$('map-zoom').textContent=zoomed?'退出':'全屏';render();};
+  $('inspector-toggle').onclick=()=>{const collapsed=document.body.classList.toggle('inspector-collapsed');$('inspector-toggle').textContent=collapsed?'展开':'收起';};
   $('time-all').onclick=()=>setRange(data.min,data.max);
   const jump=delta=>{const claims=data.claims.filter(c=>ReviewData.inRange(c,view));const current=claims.findIndex(c=>c.id===view.claim);const i=current<0?(delta>0?0:claims.length-1):current+delta;if(claims[i])selectClaim(claims[i].id);};
   $('time-previous').onclick=()=>jump(-1);$('time-next').onclick=()=>jump(1);
@@ -682,11 +1054,15 @@
     state.file=null;state.edge=null;state.selected=null;state.run=null;
     render();
   }
-  $('play-mode').onchange=e=>{
-    stop();view.playMode=e.target.value;
+  function setPlayMode(mode){
+    stop();view.playMode=mode;
+    if($('play-mode'))$('play-mode').value=mode;
+    document.querySelectorAll('[data-play-mode]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.playMode===mode)));
     const turn=turnMap.get(view.turn);
     if(turn)showPlaybackTurn(turn);
-  };
+  }
+  $('play-mode').onchange=e=>setPlayMode(e.target.value);
+  document.querySelectorAll('[data-play-mode]').forEach(btn=>btn.onclick=()=>setPlayMode(btn.dataset.playMode));
   $('map-play').onclick=()=>{
     if(playing){stop();return;}
     const turns=playbackTurns();if(!turns.length)return;
@@ -696,13 +1072,13 @@
     const tick=()=>{
       if(generation!==playbackGeneration)return;
       showPlaybackTurn(turns[i++]);
-      if(i<turns.length){$('map-play').textContent='Ⅱ';$('map-play').setAttribute('aria-label','暂停播放');$('map-play').setAttribute('aria-pressed','true');playing=setTimeout(tick,1000);}
+      if(i<turns.length){$('map-play').textContent='⏸ 暂停';$('map-play').setAttribute('aria-label','暂停播放');$('map-play').setAttribute('aria-pressed','true');playing=setTimeout(tick,1000);}
       else stop();
     };
     tick();
   };
   $('review-help').onclick=()=>$('review-guide').showModal();$('close-help').onclick=()=>$('review-guide').close();
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){stop();document.querySelector('.map-panel.is-zoomed')?.classList.remove('is-zoomed');hideTip();}const target=e.target.closest?.('[role=button]');if(target&&['Enter',' '].includes(e.key)){e.preventDefault();target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){stop();const zoomed=document.querySelector('.map-panel.is-zoomed');if(zoomed){zoomed.classList.remove('is-zoomed');$('map-zoom').textContent='全屏';}hideTip();}const target=e.target.closest?.('[role=button]');if(target&&['Enter',' '].includes(e.key)){e.preventDefault();target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
   let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(M&&data)renderTimeline();},120);});
   const mapHost=$('file-map');
   const observer=new ResizeObserver(()=>{

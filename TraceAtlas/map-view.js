@@ -2,8 +2,8 @@
 (function(root){
   'use strict';
   const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const colors=['#a7b0c2','#B6CEDA','#76A9B2','#3C7E8E','#225465','#dce1eb'];
-  const names=['D0 静态','D1 逻辑','D2 替身／进程','D3 引擎','D4 界面','未知'];
+  const colors=['#c6d0db','#8faac6','#567da8','#2d5584','#173357','#dfd9cc'];
+  const names=['静态','单元','模拟','系统','端到端','未知'];
   const baseline=2.5;
   const testHeight=level=>4+(level??0)*12;
   const productHeight=(sum,ceiling)=>baseline+Map3D.maxHeight*sum/ceiling;
@@ -169,7 +169,7 @@
       layout.terminalY=fixedTerminalY??Math.min(terminalY??Infinity,contentBottom+15);
       const left=Math.min(...islands.map(i=>i.slot[0]),...(hasTerminal?[terminal()[0]]:[]));
       const right=Math.max(...islands.map(i=>i.slot[2]),...(hasTerminal?[terminal()[2]]:[]));
-      return [left-16,-44,right-left+32,44+Math.max(contentBottom,hasTerminal?layout.terminalY+11:0)+14];
+      return [left-28,-56,right-left+56,56+Math.max(contentBottom,hasTerminal?layout.terminalY+11:0)+16];
     }
     function fitScore(box){
       const width=box[2]/aspect,height=box[3];
@@ -312,21 +312,33 @@
     return {coast:fitCoast&&clear(null)?null:fitCoast,box};
   }
 
-  const flatLayouts=new WeakMap(),flowScopes=new WeakMap();
+  const flatLayouts=new WeakMap(),flatSkeletons=new WeakMap(),flowScopes=new WeakMap();
   function cachedFlow(aggregate,stats){
     if(!flowScopes.has(aggregate))flowScopes.set(aggregate,root.MapDepthFlow.prepare(aggregate.rows,stats));
     return flowScopes.get(aggregate);
   }
-  function layoutFlatDepth(atlas,stats,routes,history,aspect){
-    // Geometry depends on counts, topology and aspect, never hover or selection.
-    const signature=JSON.stringify([aspect,[...stats].map(([key,s])=>[key,s.count]),routes.map(r=>[r.from,r.to,r.weight]),history.map(r=>[r.from,r.to,r.weight])]);
-    const cached=flatLayouts.get(atlas);
-    if(cached?.signature===signature)return cached.layout;
-    const layout=buildFlatDepth(atlas,stats,routes,history,aspect);
-    flatLayouts.set(atlas,{signature,layout});
+  function terminalSkeleton(ctx){
+    if(ctx.flatHistory?.stats)return ctx.flatHistory;
+    const {M,eventIndex}=ctx;
+    if(!flatSkeletons.has(M)){
+      const stats=TestEvidence.metrics(M,{index:Infinity,event:{time:new Date(8640000000000000).toISOString()}},eventIndex,'all').stats;
+      for(const [key,file] of M.files)if(!stats.has(key))stats.set(key,{file,count:0});
+      flatSkeletons.set(M,{stats,routes:[],groups:new Set(M.atlas.groups.map(group=>group.name))});
+    }
+    return flatSkeletons.get(M);
+  }
+  function layoutFlatDepth(atlas,skeletonStats,skeletonRoutes,aspect){
+    // Only terminal activity/topology can invalidate geometry (including live append).
+    const signature=JSON.stringify([[...skeletonStats].map(([key,s])=>[key,s.count]),skeletonRoutes.map(r=>[r.from,r.to,r.weight])]);
+    let cached=flatLayouts.get(atlas);
+    if(cached?.signature!==signature){cached={signature,aspects:new Map()};flatLayouts.set(atlas,cached);}
+    if(cached.aspects.has(aspect))return cached.aspects.get(aspect);
+    const layout=buildFlatDepth(atlas,skeletonStats,skeletonRoutes,aspect);
+    cached.aspects.set(aspect,layout);
     return layout;
   }
-  function buildFlatDepth(atlas,stats,routes,history,aspect){
+  function buildFlatDepth(atlas,stats,routes,aspect){
+    const history=routes;
     const positions=new Map(),regions=new Map();
     const minRadius=9.5,maxRadius=32;
     const maxCount=[...stats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
@@ -392,7 +404,7 @@
     const footprints=new Map();
     for(const island of islands){
       const {x,y,width,height,label,group,footprint}=island;
-      for(const node of island.nodes)positions.set(node.key,{x:x+(node.x-island.x0),y:y+(node.y-island.y0),r:node.r});
+      for(const node of island.nodes)positions.set(node.key,{x:x+(node.x-island.x0),y:y+(node.y-island.y0),maxR:node.r,maxCount:stats.get(node.key).count});
       regions.set(group.name,{x:x+width/2,y:y+height+12,label});
       footprints.set(group.name,{coastline:footprint});
     }
@@ -446,10 +458,9 @@
     const show=!flatDepth&&$('show-refs').checked;
     const instances=root.PytestDepth?.update(ctx,(raised||flatDepth)&&M.data===root.STS2_DATA);
     const snapshot=instances??TestEvidence.metrics(M,info,eventIndex,state.session),{activeRefs}=snapshot;
-    const history=flatDepth&&ctx.flatHistory;
-    const stats=history?new Map([...snapshot.stats].filter(([,entry])=>history.groups.has(entry.file.atlasGroup))):snapshot.stats;
+    const history=flatDepth&&terminalSkeleton(ctx);
+    const stats=snapshot.stats;
     const flowScope=flatDepth&&instances&&root.MapDepthFlow&&cachedFlow(instances.aggregate,stats);
-    const routes=flowScope?.routes??[];
     const host=$('file-map');
     if(flatDepth)state.flatAspect=mapAspect(host);
     const structuralSignature=()=>JSON.stringify([
@@ -457,12 +468,13 @@
       state.mapBox,host.clientWidth,host.clientHeight,document.documentElement.dataset.theme,document.documentElement.className,document.body.className,
       $('show-refs').checked,$('show-types').checked,depthCeiling,
       atlas.groups.length,M.files.size,
+      [...(ctx.scopeEdits??[])].map(([key,e])=>[key,e.added,e.removed,e.lines,e.events]),
       [...stats].map(([key,s])=>[key,s.count,s.sum,s.depth.level,s.histogram,s.sources.size]),
       activeRefs.map(edge=>[edge.id,edge.source,edge.target,edge.count])
     ]);
     const signature=structuralSignature(),previous=host._mapRender;
     const fastSelection=!(raised&&renderer)&&previous?.model===M&&previous.atlas===atlas&&previous.signature===signature&&previous.svg===host.querySelector('.map-interaction');
-    const layout=fastSelection?previous.layout:flatDepth?layoutFlatDepth(atlas,stats,routes,history?.routes??routes,state.flatAspect):null;
+    const layout=fastSelection?previous.layout:flatDepth?layoutFlatDepth(atlas,history.stats,history.routes,state.flatAspect):null;
     const project=(x,y,z=0)=>raised?Map3D.project([x,y,z]):[x,y];
     const position=f=>(layout?.positions??atlas.positions).get(f.toLowerCase());
     const at=f=>{const p=position(f);return project(p.x,p.y);};
@@ -495,7 +507,7 @@
       const key=source+'→'+target;
       if(!groups.has(key))groups.set(key,{source,target,edges:[]});groups.get(key).edges.push(edge);
     }
-    let svg='<svg class="map-interaction'+(raised?' map-raised':'')+'"'+svgBox+' role="group" aria-label="文件群岛引用地图"><defs><marker id="map-arrow" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#6876ad"/></marker><pattern id="depth-unknown" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#f2f4f8"/><path d="M0 4L4 0" stroke="#c3cad8" stroke-width="1"/></pattern></defs>';
+    let svg='<svg class="map-interaction'+(raised?' map-raised':flatDepth?' map-flat-depth':'')+'"'+svgBox+' role="group" aria-label="文件群岛引用地图"><defs><marker id="map-arrow" viewBox="0 0 10 10" refX="9.5" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#6876ad"/></marker><pattern id="depth-unknown" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#f2f4f8"/><path d="M0 4L4 0" stroke="#c3cad8" stroke-width="1"/></pattern></defs>';
     for(const side of ['test','product']){
       const gs=atlas.groups.filter(g=>g.side===side&&(!layout||layout.regions.has(g.name)));if(!gs.length)continue;
       const left=Math.min(...gs.map(g=>g.x-g.radius)),right=Math.max(...gs.map(g=>g.x+g.radius)),y=Math.min(...gs.map(g=>g.y-g.radius))-35;
@@ -506,13 +518,13 @@
     // Anchor island references to the currently visible ground footprints.
     for(const g of atlas.groups){
       const visible=g.files.filter(f=>stats.has(f.path.toLowerCase()));if(!visible.length)continue;
-      const coastline=layout?.footprints.get(g.name).coastline??hull(visible.flatMap(f=>{const p=position(f.path);return hex(p.x,p.y,21).map(a=>project(...a));}));
+      const coastline=hull(visible.flatMap(f=>{const p=position(f.path);return hex(p.x,p.y,layout?p.maxR+8:21).map(a=>project(...a));}));
       islandFootprints.set(g.name,{coastline,center:mean(coastline)});
       const islandAction=flatDepth?' data-depth-island="'+E(g.name)+'" class="depth-island" role="button" tabindex="0" aria-label="'+E(g.label)+' 执行深度"':'';
       const pickedIsland=flatDepth&&state.depthSelection?.kind==='island'&&state.depthSelection.key===g.name;
-      ground+='<polygon'+islandAction+' points="'+pts(coastline)+'" fill="'+(g.side==='test'?'#eff0fc':'#f0f3f7')+'" stroke="'+(pickedIsland?'#779ba6':g.side==='test'?'#d3d7ee':'#dce2ea')+'" stroke-linejoin="round" stroke-width="'+(pickedIsland?'2':'1.1')+'"/>';
+      ground+='<polygon'+islandAction+' points="'+pts(coastline)+'" fill="'+(g.side==='test'?'#e1efe8':'#e6f0e5')+'" stroke="none" stroke-linejoin="round" stroke-width="0"/>';
       const region=layout?.regions.get(g.name);
-      const p=region?[region.x,region.y]:[g.x,Math.max(...coastline.map(point=>point[1]))+17];
+      const p=[region?.x??g.x,Math.max(...coastline.map(point=>point[1]))+(layout?12:17)];
       const label=region?.label??(g.label.length>20?'…/'+g.label.split('/').at(-1).slice(-17):g.label);
       islandLabels+='<text class="island-label"'+(flatDepth?' data-depth-island="'+E(g.name)+'"':'')+' text-anchor="middle" x="'+p[0]+'" y="'+p[1]+'"><title>'+E(g.label)+'</title>'+E(label)+'<tspan class="island-count"> '+visible.length+'</tspan></text>';
     }
@@ -545,7 +557,7 @@
         '<rect x="'+(x-labelWidth/2)+'" y="'+(y-9)+'" width="'+labelWidth+'" height="18" fill="transparent"/></g>';
     });
     const flow=flowScope?root.MapDepthFlow.render({
-      scope:flowScope,stats,state,layout,footprints:islandFootprints,atlas,colors,escape:E,show:$('show-refs').checked
+      scope:flowScope,stats,state,layout,footprints:islandFootprints,atlas,colors,scopeEdits:ctx.scopeEdits,escape:E,show:$('show-refs').checked
     }):null;
     if(!usingWebGL)svg+=(flow?.lines??'')+ground+groundLinks+groundCounts;
     svg+=groundHits;
@@ -556,24 +568,26 @@
         '<path class="map-link-stroke" d="'+d+'" fill="none" stroke="#5366ad" stroke-width="1.65" opacity="'+(instances&&!selected?.08:.86)+'" marker-end="url(#map-arrow)"/>'+
         '<path d="'+d+'" fill="none" stroke="transparent" stroke-width="8"/></g>';
     }
+    let coreIndex=0;
     const cells=[...stats].sort((a,b)=>at(a[0])[1]-at(b[0])[1]);
     for(const [key,s] of cells){
       const f=s.file,p=at(key),isTest=f.side==='test',level=s.depth.level;
       const height=heights.get(key);
       const world=position(key),top=project(world.x,world.y,height);
-      const r=layout?world.r:10.3;
+      const r=layout?world.maxR:10.3;
       const flat=raised?Map3D.slope:1;
       const fill=isTest?(mode==='count'?(colors[level]??'url(#depth-unknown)'):($('show-types').checked&&level!=null?colors[level]:'#8995d0')):'#c8d5df';
-      const edited=[...f.events].some(([id,roles])=>roles.has('edit')&&(eventIndex.get(id)??Infinity)<=info.index&&(state.session==='all'||M.byId.get(id)?.session===state.session));
+      const edit=ctx.scopeEdits?.get(key),coupling=edit?(s.count>0?'is-verified-edit':'is-unverified-edit'):'';
+      const edited=flatDepth?Boolean(edit):[...f.events].some(([id,roles])=>roles.has('edit')&&(eventIndex.get(id)??Infinity)<=info.index&&(state.session==='all'||M.byId.get(id)?.session===state.session));
       const run=M.runById.get(state.run),roles=run?.files.filter(x=>x.path.toLowerCase()===key).map(x=>x.role)??[];
       const stroke=selected===key?'#253563':flatDepth?'none':roles.includes('diagnostic')?'#c78d3e':roles.includes('target')?'#4d54b6':edited?'#8a83b7':'#fff';
       const opacity=!flatDepth&&selected&&selected!==key&&!relevant.has(key)?.36:1;
       const distribution=s.histogram.map((n,i)=>n?names[i]+' × '+n:'').filter(Boolean).join(' · ');
-      const title=f.path+'\n'+(instances?s.count+' 个 pytest 实例'+(flatDepth?'':' · 深度和 '+s.sum)+(distribution?'\n'+distribution:''):isTest?
+      const title=f.path+(flatDepth?'\n'+(edit?(s.count>0?'已改·已测':'已改·未测')+' · +'+edit.added+' / -'+edit.removed+(edit.known===false?' · 行数未知':''):'未改·回归'):'')+'\n'+(instances?s.count+' 个 pytest 实例'+(flatDepth?'':' · 深度和 '+s.sum)+(distribution?'\n'+distribution:''):isTest?
         '测试文件；'+s.count+' 个直接关联项目文件\n'+(TestEvidence.labels[level]??'深度未知')+'\n'+s.depth.reason:
         '项目文件；'+s.count+' 个不同关联测试文件\n深度和 '+s.sum+' / '+depthCeiling+(distribution?'\n'+distribution:'\n无可见关联测试'));
       titles.set(key,title);
-      svg+='<g class="click map-file'+(usingWebGL?' map-file-mesh':'')+'" role="button" tabindex="0" data-file="'+E(key)+'" data-depth="'+(level??'unknown')+'" data-depth-sum="'+s.sum+'" data-test-count="'+s.sources.size+'" opacity="'+(usingWebGL?1:opacity)+'"><title>'+E(title)+'</title>';
+      svg+='<g class="click map-file'+(flatDepth&&coupling?' '+coupling:'')+(usingWebGL?' map-file-mesh':'')+'" role="button" tabindex="0" data-file="'+E(key)+'" data-depth="'+(level??'unknown')+'" data-depth-sum="'+s.sum+'" data-test-count="'+s.sources.size+'" opacity="'+(usingWebGL?1:opacity)+'"><title>'+E(title)+'</title>';
       let topFill=flatDepth?(instances?blendedDepth(s.histogram,s.count):(isTest?fill:blendedDepth(s.histogram,s.count))):fill;
       if(raised){
         let fraction=0;
@@ -595,7 +609,16 @@
           svg+='<polygon points="'+pts(face.points.map(Map3D.project))+'" fill="'+(usingWebGL?'transparent':rgbHex(face.color))+'"/>';
         }
       }
-      svg+='<polygon class="file-cell" points="'+pts(hex(...top,r,flat))+'" fill="'+topFill+'" stroke="'+(usingWebGL?'transparent':stroke)+'" stroke-width="'+(selected===key?(flatDepth?1.2:2.3):roles.length?1.7:.9)+'"/>';
+      if(flatDepth){
+        const hasFailure=Boolean(s.failures?.some(n=>n>0));
+        const isEdited=Boolean(edited);
+        const minR=Math.max(5,r*.42),ratio=s.count>0?Math.min(1,Math.max(0,s.count/Math.max(1,world.maxCount))):0;
+        const nodeR=s.count>0?minR+(r-minR)*ratio**.55:(isEdited?Math.max(6.2,r*.52):Math.max(4.4,r*.38));
+        const nodeFill=s.count>0?topFill:'#d7e3dc';
+        const nodeStroke=hasFailure?'#c8372d':isEdited?'#d97706':'rgba(255,255,255,0.75)';
+        const nodeStrokeWidth=(hasFailure||isEdited)?2.3:1;
+        svg+='<polygon class="file-cell file-slot'+(hasFailure?' is-fail-border':isEdited?' is-edited-border':'')+'" points="'+pts(hex(...top,nodeR))+'" fill="'+nodeFill+'" stroke="'+nodeStroke+'" stroke-width="'+nodeStrokeWidth+'"/>';
+      }else svg+='<polygon class="file-cell" points="'+pts(hex(...top,r,flat))+'" fill="'+topFill+'" stroke="'+(usingWebGL?'transparent':stroke)+'" stroke-width="'+(selected===key?2.3:roles.length?1.7:.9)+'"/>';
       const pin=M.runById.get(state.pin);
       if(!flatDepth&&pin&&(eventIndex.get(pin.event.id)??Infinity)<=info.index&&pin.files.some(x=>x.path.toLowerCase()===key))svg+='<circle cx="'+top[0]+'" cy="'+(top[1]-(usingWebGL?12:0))+'" r="2.1" fill="#fff" stroke="#327da5"/>';
       if(mode==='count'&&s.count)svg+='<text x="'+top[0]+'" y="'+(top[1]+3)+'" text-anchor="middle" class="cell-count">'+s.count+'</text>';
@@ -611,16 +634,22 @@
     const renderedSvg=host.querySelector('.map-interaction');
     renderedSvg.dataset.structuralSignature=structuralSignature();
     host._mapRender={model:M,atlas,signature:structuralSignature(),layout,svg:renderedSvg};
+    const pickedIslandKey=state.depthSelection?.kind==='island'?state.depthSelection.key:null;
     host.querySelectorAll('[data-file]').forEach(node=>{
-      node.classList.toggle('is-selected',node.dataset.file===state.file);
-      node.classList.toggle('is-hovered',node.dataset.file===state.hoveredFile);
-      node.classList.toggle('is-active',node.dataset.file===state.file||relevant.has(node.dataset.file));
-      node.classList.toggle('is-dimmed',!flatDepth&&Boolean(state.file)&&node.dataset.file!==state.file&&!relevant.has(node.dataset.file));
-      node.setAttribute('aria-pressed',String(node.dataset.file===state.file));
+      const key=node.dataset.file,group=stats.get(key)?.file.atlasGroup;
+      const dimmed=Boolean(state.file)?(key!==state.file&&!relevant.has(key)):Boolean(pickedIslandKey)&&(group!==pickedIslandKey);
+      node.classList.toggle('is-selected',key===state.file);
+      node.classList.toggle('is-hovered',key===state.hoveredFile);
+      node.classList.toggle('is-active',key===state.file||relevant.has(key));
+      node.classList.toggle('is-dimmed',dimmed);
+      node.setAttribute('aria-pressed',String(key===state.file));
     });
     host.querySelectorAll('[data-depth-island]').forEach(node=>{
-      const picked=state.depthSelection?.kind==='island'&&node.dataset.depthIsland===state.depthSelection.key;
-      node.classList.toggle('is-selected',picked);node.setAttribute('aria-pressed',String(picked));
+      const picked=pickedIslandKey&&node.dataset.depthIsland===pickedIslandKey;
+      const dimmed=Boolean(pickedIslandKey)&&!picked;
+      node.classList.toggle('is-selected',Boolean(picked));
+      node.classList.toggle('is-dimmed',dimmed);
+      node.setAttribute('aria-pressed',String(Boolean(picked)));
     });
     const scene=raised?Map3D.scene(meshFaces):null;
     if(usingWebGL){host.append(renderer.canvas);renderer.set(scene,fit);}
@@ -628,7 +657,7 @@
     $('map-metric-caption').textContent=instances?'柱高：实例深度和 / '+instances.ceiling+' · 同层级合并着色':raised?
       (usingWebGL?'':'SVG 预览 · ')+'测试柱高：层级 · 项目柱高：深度和 / '+depthCeiling+' · 分段：测试文件占比':
       mode==='count'?'数字：不同文件数':'左：测试 · 右：项目';
-    if(!$('map-legend').hasChildNodes())$('map-legend').innerHTML=names.map((n,i)=>'<span class="key"><i class="swatch" style="background:'+colors[i]+'"></i>'+n+'</span>').join('');
+    if(!$('map-legend').hasChildNodes())$('map-legend').innerHTML='<div class="legend-group">'+names.map((n,i)=>'<span class="key"><i class="swatch" style="background:'+colors[i]+'"></i>'+n+'</span>').join('')+'</div><div class="legend-group"><span class="key"><i class="swatch-fail-border"></i>测试失败</span><span class="key"><i class="swatch-untested-border"></i>本轮修改</span></div>';
     document.querySelectorAll('[data-map-mode]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.mapMode===mode)));
     $('clear-file').hidden=!state.file&&!state.edge;
     const selectedStats=stats.get(selected),hist=selectedStats?.file.side==='product'?selectedStats.histogram:selectedStats?[0,1,2,3,4,5].map(i=>i===(selectedStats.depth.level??5)?1:0):testStats.reduce((a,s)=>{a[s.depth.level??5]++;return a;},[0,0,0,0,0,0]);
@@ -644,8 +673,8 @@
     host.querySelectorAll('[data-island-link]').forEach(el=>el.onclick=()=>edgeClick(islandLinks[Number(el.dataset.islandLink)].edges.map(e=>e.id)));
     $('file-map').querySelectorAll('[data-file-edge]').forEach(el=>el.onclick=e=>{e.stopPropagation();if(instances)selectFile(activeRefs.find(edge=>edge.id===el.dataset.fileEdge).source.toLowerCase());else edgeClick([el.dataset.fileEdge]);});
     const svgEl=host.querySelector('.map-interaction'),groundEl=usingWebGL?host.querySelector('.map-ground'):null;
+    if(flatDepth)svgEl.querySelectorAll('[data-depth-island]').forEach(el=>el.onclick=()=>selectDepth('island',el.dataset.depthIsland));
     if(flow){
-      svgEl.querySelectorAll('[data-depth-island]').forEach(el=>el.onclick=()=>selectDepth('island',el.dataset.depthIsland));
       svgEl.querySelectorAll('[data-depth-route]').forEach(el=>el.onclick=()=>selectDepth('route',el.dataset.depthRoute));
       if(!fastSelection){
         let hoveredIsland=null;

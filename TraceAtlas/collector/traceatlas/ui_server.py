@@ -14,7 +14,7 @@ import time
 from urllib.parse import parse_qs, unquote, urlsplit
 import webbrowser
 
-from .bundle_adapter import build_group3_bundle, filter_bundle_by_subdir, normalize_subdir
+from .bundle_adapter import build_group3_bundle, filter_bundle_by_subdir, load_atlasignore, normalize_subdir
 from .codex_sessions import _norm_dir, default_codex_home, detect_cloud_tpp_hint, discover_codex_sidebar_projects, discover_codex_workspaces, sync_workspace_sessions, estimate_pending_codex_bytes
 from .files import is_path_redirect, settings
 from .history_import import import_desktop_chat
@@ -297,7 +297,8 @@ class WorkspaceHub:
                 "ingested":result.get("ingested",0),"monitor_active":alive(store),**self._sync_info(wid)}
 
     def _cache_signature(self,store):
-        return hashlib.sha256(encode(settings(store)).encode("utf-8")).hexdigest()
+        payload = {"settings": settings(store), "atlasignore": load_atlasignore(store.state)}
+        return hashlib.sha256(encode(payload).encode("utf-8")).hexdigest()
 
     def _full_bundle(self,wid,store,*,on_progress=None,build=True):
         # Serialize builds per workspace, without blocking other workspaces or ingestion.

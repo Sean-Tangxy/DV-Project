@@ -1,7 +1,7 @@
 
 (function(root){
   'use strict';
-  const labels=['D0 源码／静态','D1 本地逻辑','D2 替身／进程','D3 真实引擎','D4 界面交互'];
+  const labels=['静态','单元','模拟','系统','端到端'];
   const testPath=p=>/(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|(?:^|[\/_.-])(?:test|verify|audit|probe)[_.-]|(?:Test|Verification|Audit|Probe)(?:[A-Z_.]|$)|\.(?:test|spec)\./.test(p);
   const browserTest=f=>f.side==='test' && /(?:^|\/)browser[_\-.]/i.test(f.path);
 
