@@ -134,14 +134,17 @@
       b.tests.size-a.tests.size||a.path.localeCompare(b.path)||a.name.localeCompare(b.name))};
   }
 
-  function islandPort({coastline},side){
+  function islandPort({coastline,center},side){
     const low=Math.min(...coastline.map(([,y])=>y)),high=Math.max(...coastline.map(([,y])=>y));
-    return {y:(low+high)/2,span:(high-low)*.5,x(y){
+    const xs=coastline.map(([x])=>x);
+    const cx=center?.[0]??((Math.min(...xs)+Math.max(...xs))/2);
+    return {y:(low+high)/2,span:(high-low)*.5,cx,x(y){
       const edges=[];
       for(let i=0;i<coastline.length;i++){
         const [ax,ay]=coastline[i],[bx,by]=coastline[(i+1)%coastline.length];
         if(y>=Math.min(ay,by)&&y<=Math.max(ay,by)&&ay!==by)edges.push(ax+(bx-ax)*(y-ay)/(by-ay));
       }
+      if(!edges.length)return cx;
       return side===1?Math.max(...edges):Math.min(...edges);
     }};
   }
@@ -191,15 +194,23 @@
     const left=weightedSlots(sources,source,target,scale),right=weightedSlots(targets,target,source,scale);
     return paths.map(path=>{
       const a=left.get(path),b=right.get(path);
-      return {path,start:[source(path).x(a.y),a.y],end:[target(path).x(b.y),b.y],width:a.width};
+      const src=source(path),dst=target(path);
+      const sxOuter=src.x(a.y),exOuter=dst.x(b.y);
+      const inset=Math.min(18,Math.max(8,a.width*0.55+5));
+      const sxInner=path.from===missing?sxOuter:Math.max(src.cx??sxOuter-inset,sxOuter-inset);
+      const exInner=path.to===missing?exOuter:Math.min(dst.cx??exOuter+inset,exOuter+inset);
+      return {path,start:[sxOuter,a.y],end:[exOuter,b.y],startInner:sxInner,endInner:exInner,width:a.width};
     });
   }
 
   function ribbon(shape,coast){
     const half=shape.width/2,[x1,y1]=shape.start,[x2,y2]=shape.end;
-    const left=coast?.[0]??x1,right=coast?.[1]??x2,mid=(left+right)/2;
-    return 'M'+[x1,y1-half].map(n)+' L'+[left,y1-half].map(n)+' C'+[mid,y1-half,mid,y2-half,right,y2-half].map(n)+
-      ' L'+[x2,y2-half].map(n)+' L'+[x2,y2+half].map(n)+' L'+[right,y2+half].map(n)+' C'+[mid,y2+half,mid,y1+half,left,y1+half].map(n)+' L'+[x1,y1+half].map(n)+' Z';
+    const x1In=shape.startInner??x1,x2In=shape.endInner??x2;
+    const left=coast?.[0]!=null?Math.max(x1,coast[0]):x1;
+    const right=coast?.[1]!=null?Math.min(x2,coast[1]):x2;
+    const mid=(left+right)/2;
+    return 'M'+[x1In,y1-half].map(n)+' L'+[left,y1-half].map(n)+' C'+[mid,y1-half,mid,y2-half,right,y2-half].map(n)+
+      ' L'+[x2In,y2-half].map(n)+' L'+[x2In,y2+half].map(n)+' L'+[right,y2+half].map(n)+' C'+[mid,y2+half,mid,y1+half,left,y1+half].map(n)+' L'+[x1In,y1+half].map(n)+' Z';
   }
 
   const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
@@ -250,7 +261,8 @@
     const main=new Map();
     for(const path of routes)if(path.to!==missing&&path.weight>(main.get(path.from)?.weight??0))main.set(path.from,path);
     const name=id=>id===missing?'无目标映射':atlas.byGroup.get(id).label;
-    const lines=geometry(routes,layout,footprints).filter(({path})=>!focus||focus.has(path.key)).map(shape=>{
+    const visibleRoutes=routes.filter(path=>path.from!=='test::cluster::unmapped'&&path.to!==missing&&footprints.has(path.from)&&footprints.has(path.to));
+    const lines=geometry(visibleRoutes,layout,footprints).filter(({path})=>!focus||focus.has(path.key)).map(shape=>{
       const {path}=shape,detail=focus?.get(path.key)??path,depth=state.depthFilter;
       const primary=Boolean(focus)||main.get(path.from)===path||(align&&editedIslands.has(path.to));
       const title='测试 '+name(path.from)+' → '+(path.to===missing?name(path.to):'项目 '+name(path.to))+' · '+labels.format(detail.weight)+' 映射权重';

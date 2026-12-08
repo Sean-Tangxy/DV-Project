@@ -22,6 +22,7 @@
     </div>
     <span id="scope-label" hidden></span><span id="selection-label" hidden></span><span id="unit-label" hidden></span>
     <button id="review-reset" type="button" class="btn">重置</button>
+    <button id="workspace-fullscreen" type="button" class="btn" title="全屏 16:9 完整视图（无滚动）" aria-pressed="false">全屏</button>
     <button id="review-help" type="button" class="btn">说明</button>
     <div id="load-progress" aria-hidden="true"><div class="load-progress-fill"></div></div>
   </header>
@@ -83,10 +84,6 @@
           <span id="timeline-range" class="meta-mono"></span>
           <div class="top-spacer"></div>
           <div class="time-controls">
-            <div class="btn-group">
-              <button type="button" id="time-previous" class="btn" title="上一条声明">‹ 声明</button>
-              <button type="button" id="time-next" class="btn" title="下一条声明">声明 ›</button>
-            </div>
             <div class="seg-group" role="group" aria-label="播放模式">
               <button type="button" data-play-mode="turn" aria-pressed="true">逐轮</button>
               <button type="button" data-play-mode="cumulative" aria-pressed="false">累积</button>
@@ -134,7 +131,7 @@
         <tr><th>文件群岛</th><td>左岸为测试群岛、右岸为项目群岛。每个文件以单个六边形表示：面积编码当前范围关联测试数，纯色编码平均测试层级，仅用两种边框标示状态（朱砂红边框 = 测试失败，优先显示；暖橙边框 = 本轮修改）；航道展示测试岛到项目岛的映射。支持滚轮缩放与拖拽平移，可切换 2D / 3D。</td></tr>
         <tr><th>修改–测试圆环</th><td>由内向外交替展示每轮的修改细带与测试圆环。暖色细带粗细（1.6–4.2px，120 行封顶）编码改动行数；虚线代表收尾未测或无测试映射的修改；外缘红弧标示失败用例。点击任意环聚焦单次循环，点击圆心回到整轮。</td></tr>
         <tr><th>选择详情</th><td>依次支持总览、单岛、单文件三级下钻。上下双向柱采用独立线性尺度（↑ 关联测试实例、↓ 增删代码行数），下方以 pytest 实例积木阵列与柱图双向联动；点击任意积木或聚焦符号可打开双栏代码对照浮层，直接核对代码改动与对应测试函数及 assert 断言。</td></tr>
-        <tr><th>时间轴</th><td>三条泳道依次展示 AI 声明（◇）、测试循环（●）与文件修改（│）。拖动底部密度概览可框选时间区间，双击恢复全时段；支持逐轮或累积播放。</td></tr>
+        <tr><th>时间轴</th><td>按对话轮次均匀排布测试循环（●）与文件修改（│）。点击轮次刻度可快速跳转，拖动底部概览条可框选区间，双击恢复全时段；支持逐轮或累积播放。</td></tr>
       </table>
     </div>
   </dialog>

@@ -277,26 +277,22 @@
     const origin=32/360,span=326/360,n=ids.length;
     const slot=j=>[origin+span*j/n,origin+span*(j+1)/n];
     const records=editRecords.filter(record=>record.turn===turn.key),mapped=new Set([...targets.values()].flatMap(set=>[...set]));
-    const k=turn.runs.length,step=19,outerR=Math.max(76,54+step*Math.max(0,k-1)+22),size=Math.ceil(2*(outerR+6)),center=size/2;
+    const k=turn.runs.length,step=19,outerR=Math.max(70,54+step*Math.max(0,k-1)+14),size=Math.ceil(2*(outerR+4)),center=size/2;
     const windows=turn.runs.map((run,i)=>records.filter(record=>record.time>(turn.runs[i-1]?.time??-Infinity)&&record.time<=run.time));
-    const trailing=records.filter(record=>!k||record.time>turn.runs[k-1].time);
     const arc=(radius,a,b)=>ringArc(radius,a,b);
-    const editBand=(batch,radius,index,tail=false)=>{
+    const editBand=(batch,radius,index)=>{
       const edits=aggregateEdits(batch);let svg='';
-      const draw=(selected,a,b,unmapped=false)=>{
+      const draw=(selected,a,b)=>{
         if(!selected.length)return;
-        const lines=selected.reduce((n,[,e])=>n+e.lines,0),known=selected.every(([,e])=>e.known);
+        const lines=selected.reduce((n,[,e])=>n+e.lines,0);
         const width=1.6+2.6*Math.min(1,Math.log1p(lines)/Math.log1p(120));
-        const risk=tail||unmapped;
-        const tip=(tail?'收尾未测':'第 '+(index+1)+' 次修改')+' · '+selected.map(([key,e])=>(M.files.get(key)?.path??key)+' (+'+e.added+'/-'+e.removed+')'+(!e.known?' · 行数未知':'')).join(' / ');
-        svg+='<path class="turn-edit-arc'+(tail?' is-trailing':'')+(unmapped?' is-unmapped':'')+'"'+(unmapped?' data-pick-file="'+E(selected[0][0])+'" role="button" tabindex="0"':'')+' d="'+arc(radius,a,b)+'" fill="none" stroke="'+(risk?'#c85a32':'#c98838')+'" stroke-width="'+width+'"'+(risk||!known?' stroke-dasharray="3.5 2.2"':'')+'><title>'+E(tip)+(unmapped?' · 无映射': ' · 关联测试 '+E(ids.find((_,j)=>slot(j)[0]<=a&&slot(j)[1]>=b)??''))+'</title></path>';
+        const tip='第 '+(index+1)+' 次修改 · '+selected.map(([key,e])=>(M.files.get(key)?.path??key)+' (+'+e.added+'/-'+e.removed+')'+(!e.known?' · 行数未知':'')).join(' / ');
+        svg+='<path class="turn-edit-arc" d="'+arc(radius,a,b)+'" fill="none" stroke="#d97706" stroke-width="'+width+'"><title>'+E(tip)+' · 关联测试 '+E(ids.find((_,j)=>slot(j)[0]<=a&&slot(j)[1]>=b)??'')+'</title></path>';
       };
       for(let j=0;j<n;j++){
         const [a,b]=slot(j),gap=Math.min(.002,span/n*.12);
         draw([...edits].filter(([key])=>targets.get(ids[j]).has(key)),a+gap,b-gap);
       }
-      const unmapped=[...edits].filter(([key])=>!mapped.has(key));
-      unmapped.forEach((entry,j)=>draw([entry],.006+j*(26/360)/unmapped.length,.006+(j+1)*(26/360)/unmapped.length-Math.min(.001,26/360/unmapped.length*.15),true));
       return svg;
     };
     const rings=turn.runs.map((run,i)=>{
@@ -306,7 +302,7 @@
         items.forEach((item,instance)=>{
           const start=a+instance*width+gap/2,end=a+(instance+1)*width-gap/2;
           segments.push('<path data-case="'+j+'" d="'+arc(radius,start,Math.max(start+.000001,end))+'" stroke="'+caseColor(item)+'"><title>'+E(ids[j])+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行')+'</title></path>');
-          if(failed(item))segments.push('<path class="turn-test-failure" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c84b4b" stroke-width="1.6"><title>失败 · '+E(ids[j])+'</title></path>');
+          if(failed(item))segments.push('<path class="turn-test-failure" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c8372d" stroke-width="1.8"><title>失败 · '+E(ids[j])+'</title></path>');
         });
       }
       const passed=run.reported?.passed??run.items.filter(item=>['pass','passed'].includes(item.result)).length;
@@ -314,16 +310,20 @@
       const tip='循环 '+(i+1)+' · '+time(run.time)+' · '+passed+' passed / '+failures+' failed';
       return {run,map,tip,svg:'<circle class="ring-track" cx="150" cy="150" r="'+radius+'"/>'+segments.join(''),editSVG:editBand(windows[i],radius-8.6,i),width:10};
     });
-    return turn.ringModel={ids,rings,slot,origin,span,size,center,trailing:editBand(trailing,54+step*k-8.6,k,true)};
+    return turn.ringModel={ids,rings,slot,origin,span,size,center,trailing:''};
   }
   function concentricRings(turn){
     const model=ringModel(turn),isolated=view.turn!==turn.key&&view.runIds.length===1?view.runIds[0]:null;
-    let svg='<div class="cycle-rings" style="--ring-size:'+model.size+'px"><svg id="turn-rings" viewBox="0 0 '+model.size+' '+model.size+'" role="group" aria-label="修改细带与测试圆环交替：内向外"><g transform="translate('+(model.center-150)+' '+(model.center-150)+')">';
+    const scale=Math.min(1,model.size/280);
+    const centerR=+(36*scale).toFixed(2),titleFs=+(12*scale).toFixed(2),subFs=+(9.5*scale).toFixed(2);
+    const titleY=+(150-2*scale).toFixed(2),subY=+(150+13*scale).toFixed(2),strokeW=+(1*scale).toFixed(2);
+    const metaText=turn.runs.length+' 次循环'+(model.ids.length?' · '+model.ids.length+' 测试':'');
+    let svg='<section class="cycle-section"><div class="section-head-row"><h3>修改与测试循环</h3><span class="mirror-readout">'+metaText+'</span></div><div class="cycle-rings" style="--ring-size:'+model.size+'px"><svg id="turn-rings" viewBox="0 0 '+model.size+' '+model.size+'" role="group" aria-label="修改细带与测试圆环交替：内向外"><g transform="translate('+(model.center-150)+' '+(model.center-150)+')">';
     for(const ring of model.rings){
       const selected=isolated===ring.run.id;
       svg+=ring.editSVG+'<g class="cycle-ring'+(isolated&&!selected?' is-muted':'')+'" role="button" tabindex="0" data-turn-run="'+E(ring.run.id)+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip)+'" fill="none" stroke-width="'+ring.width+'">'+ring.svg+'</g>';
     }
-    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+!isolated+'"><circle cx="150" cy="150" r="36"/><text x="150" y="148">'+(isolated?'循环 '+(turn.runs.findIndex(r=>r.id===isolated)+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="163">'+turn.runs.length+' 次循环</text></g></g></svg></div>';
+    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+!isolated+'"><circle cx="150" cy="150" r="'+centerR+'" style="stroke-width:'+strokeW+'"/><text x="150" y="'+titleY+'" style="font-size:'+titleFs+'px">'+(isolated?'循环 '+(turn.runs.findIndex(r=>r.id===isolated)+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="'+subY+'" style="font-size:'+subFs+'px">'+turn.runs.length+' 次循环</text></g></g></svg></div></section>';
     return svg;
   }
   function bindRings(host,turn){
@@ -364,44 +364,63 @@
     const position=choices.indexOf(turn),previous=choices[position-1],next=choices[position+1];
     if(prevBtn){prevBtn.disabled=!previous;prevBtn.onclick=()=>{if(previous)selectTurn(previous.key);};}
     if(nextBtn){nextBtn.disabled=!next;nextBtn.onclick=()=>{if(next)selectTurn(next.key);};}
-    const savedSections=root.TurnContent?.capture(host,turn.key);
-    const openSections=new Set(host.dataset.shown===turn.key?[...host.querySelectorAll('.turn-disclosure[open]')].map(section=>section.id):[]);
+    const priorTab=host.dataset.shown===turn.key?host.dataset.activeTab:null;
     const priorSelection=host.dataset.shown===turn.key?host.querySelector('.discussion-select')?.value:null;
     host.dataset.shown=turn.key;
     const model=ringModel(turn),dialogue=dialogueOf(turn);
+    // Discussions strictly after the previous turn that had edits, and before this turn.
+    const priorTurns=[...turnMap.values()]
+      .filter(t=>(view.session==='all'||t.session===turn.session)&&turnOrder(t,turn)<0)
+      .sort(turnOrder);
+    let lastEditIdx=-1;
+    for(let i=priorTurns.length-1;i>=0;i--){if(priorTurns[i].hasEdits){lastEditIdx=i;break;}}
+    const discussions=priorTurns.slice(lastEditIdx+1).filter(t=>t.kind==='discussion');
+    const hasPrompt=!isPlaceholderText(dialogue.prompt),hasReply=!isPlaceholderText(dialogue.answer);
+    const activeTab=(priorTab==='prompt'&&hasPrompt)||(priorTab==='reply'&&hasReply)||(priorTab==='discussions'&&discussions.length)?priorTab:
+      hasPrompt?'prompt':hasReply?'reply':discussions.length?'discussions':'prompt';
+    host.dataset.activeTab=activeTab;
     const metaRight=model.ids.length?model.ids.length+' 测试':turn.hasEdits?'已改 '+turn.changedFiles+' 文件':'无测试';
-    let html='<div class="turn-meta-row"><span>'+time(turn.start)+'</span><span>'+metaRight+'</span></div>';
-    const discussions=turn.kind==='effective'?[...turnMap.values()].filter(t=>t.kind==='discussion'&&(view.session==='all'||t.session===turn.session)&&turnOrder(t,turn)<0).sort(turnOrder):[];
-    const disclosures=[],mdEntries=[];
-    if(!isPlaceholderText(dialogue.prompt)){
-      disclosures.push('<details class="turn-disclosure" id="turn-prompt"'+(openSections.has('turn-prompt')?' open':'')+'><summary>用户提问</summary>'+(root.TurnContent?'':'<div class="turn-disclosure-body">'+E(dialogue.prompt)+'</div>')+'</details>');
-      mdEntries.push(['turn-prompt','用户提问',dialogue.prompt]);
-    }
-    if(!isPlaceholderText(dialogue.answer)){
-      disclosures.push('<details class="turn-disclosure" id="turn-reply"'+(openSections.has('turn-reply')?' open':'')+'><summary>Agent 回答</summary>'+(root.TurnContent?'':'<div class="turn-disclosure-body">'+E(dialogue.answer)+'</div>')+'</details>');
-      mdEntries.push(['turn-reply','Agent 回答',dialogue.answer]);
-    }
-    if(discussions.length)disclosures.push('<details class="turn-disclosure turn-discussions" id="turn-discussions"'+(openSections.has('turn-discussions')?' open':'')+'><summary>历史讨论 ('+discussions.length+')</summary><div class="turn-disclosure-body"><select class="ctrl-select discussion-select" aria-label="选择历史讨论">'+discussions.map(t=>'<option value="'+E(t.key)+'">'+E(optionOf(t))+'</option>').join('')+'</select><div class="discussion-reading"></div></div></details>');
-    if(disclosures.length)html+='<div class="turn-disclosures">'+disclosures.join('')+'</div>';
+    let html='<div class="turn-dialogue-box"><div class="turn-tab-bar"><div class="seg-group" role="tablist" aria-label="对话内容">'+
+      '<button type="button" role="tab" data-turn-tab="prompt" aria-pressed="'+(activeTab==='prompt')+'"'+(hasPrompt?'':' disabled')+'>提问</button>'+
+      '<button type="button" role="tab" data-turn-tab="reply" aria-pressed="'+(activeTab==='reply')+'"'+(hasReply?'':' disabled')+'>回答</button>'+
+      '<button type="button" role="tab" data-turn-tab="discussions" aria-pressed="'+(activeTab==='discussions')+'"'+(discussions.length?'':' disabled')+'>讨论 ('+discussions.length+')</button>'+
+      '</div><span class="meta-mono" title="'+time(turn.start)+' · '+metaRight+'">'+time(turn.start)+'</span></div>'+
+      '<div class="turn-tab-panel" data-turn-panel></div></div>';
     html+=concentricRings(turn);
     if(!turn.runs.length)html+=turn.hasEdits?'<p class="turn-untested" role="note">已修改 '+turn.changedFiles+' 个文件，尚未运行测试</p>':'<p class="turn-empty-note">本轮无修改与测试</p>';
     host.innerHTML=html;
-    if(mdEntries.length)root.TurnContent?.mount(host,mdEntries,savedSections);
-    const discussionSelect=host.querySelector('.discussion-select');
-    if(discussionSelect){
-      discussionSelect.value=discussions.some(t=>t.key===priorSelection)?priorSelection:discussions.at(-1).key;
-      discussionSelect.onchange=()=>{
-        const content=dialogueOf(turnMap.get(discussionSelect.value));
-        const reading=host.querySelector('.discussion-reading');
+    const panelEl=host.querySelector('[data-turn-panel]');
+    const renderTab=(tab)=>{
+      host.dataset.activeTab=tab;
+      host.querySelectorAll('[data-turn-tab]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.turnTab===tab)));
+      panelEl.replaceChildren();
+      if(tab==='prompt'||tab==='reply'){
+        const text=tab==='prompt'?dialogue.prompt:dialogue.answer;
+        if(isPlaceholderText(text)){const p=document.createElement('p');p.className='detail-note';p.textContent=tab==='prompt'?'本轮无用户提问记录':'本轮无 Agent 回答记录';panelEl.append(p);return;}
+        if(root.AtlasAIAnswer){const rendered=root.AtlasAIAnswer.render(text,{references:false});rendered.classList.add('turn-prose');panelEl.append(rendered);}
+        else{const p=document.createElement('p');p.className='turn-prose';p.textContent=text;panelEl.append(p);}
+        return;
+      }
+      if(!discussions.length){const p=document.createElement('p');p.className='detail-note';p.textContent='上一次修改后暂无额外讨论';panelEl.append(p);return;}
+      const sel=document.createElement('select');sel.className='ctrl-select discussion-select';sel.setAttribute('aria-label','选择历史讨论');
+      discussions.forEach(t=>sel.append(new Option(optionOf(t),t.key)));
+      sel.value=discussions.some(t=>t.key===priorSelection)?priorSelection:discussions.at(-1).key;
+      const reading=document.createElement('div');reading.className='discussion-reading';
+      const drawDisc=()=>{
+        const content=dialogueOf(turnMap.get(sel.value));
         reading.replaceChildren();
-        for(const [label,text] of [['用户提问',content.prompt],['Agent 回答',content.answer]]){
-          const heading=document.createElement('div');heading.className='discussion-label';heading.textContent=label;reading.append(heading);
-          if(root.AtlasAIAnswer)reading.append(root.AtlasAIAnswer.render(text,{references:false}));
-          else {const p=document.createElement('p');p.textContent=text;reading.append(p);}
+        for(const [lbl,txt] of [['用户提问',content.prompt],['Agent 回答',content.answer]]){
+          const heading=document.createElement('div');heading.className='discussion-label';heading.textContent=lbl;reading.append(heading);
+          if(root.AtlasAIAnswer){const r=root.AtlasAIAnswer.render(txt,{references:false});r.classList.add('turn-prose');reading.append(r);}
+          else{const p=document.createElement('p');p.textContent=txt;reading.append(p);}
         }
       };
-      discussionSelect.onchange();
-    }
+      sel.onchange=drawDisc;
+      panelEl.append(sel,reading);
+      drawDisc();
+    };
+    host.querySelectorAll('[data-turn-tab]').forEach(btn=>btn.onclick=()=>renderTab(btn.dataset.turnTab));
+    renderTab(activeTab);
     bindRings(host,turn);
   }
 
@@ -427,52 +446,99 @@
   }
 
   function renderTimeline(){
-    const w=Math.max(600,$('timeline').clientWidth-4),left=66,right=14,span=w-left-right,a=view.range[0],b=view.range[1],scale=t=>left+(t-a)/(b-a||1)*span;
-    const key=[datasetKey,M.events.length,data.runs.length,data.claims.length,w,a,b,view.session].join('|');
+    const w=Math.max(600,$('timeline').clientWidth-4),left=66,right=14,span=w-left-right,a=view.range[0],b=view.range[1];
+    const sessionAll=[...turnMap.values()].filter(t=>view.session==='all'||t.session===view.session);
+    const eff=sessionAll.filter(t=>t.kind==='effective');
+    const axisTurns=(eff.length?eff:sessionAll).sort((x,y)=>x.start-y.start||x.end-y.end||turnOrder(x,y));
+    const segs=[];
+    let prevEnd=-Infinity;
+    axisTurns.forEach((t,i)=>{
+      const s=Math.max(prevEnd,t.start),e=Math.max(s+1,t.end);
+      prevEnd=e;
+      const num=view.session==='all'&&t.kind==='effective'?t.mergedNumber:t.number;
+      segs.push({turn:t,i,s,e,label:'第 '+num+' 轮'});
+    });
+    const N=segs.length;
+    const toU=t=>{
+      if(!N)return (t-data.min)/(data.max-data.min||1);
+      if(t<=segs[0].s)return 0;
+      if(t>=segs[N-1].e)return N;
+      for(let i=0;i<N;i++){
+        const g=segs[i];
+        if(t<=g.e)return i+0.06+0.88*(t-g.s)/(g.e-g.s);
+        if(i+1<N&&t<segs[i+1].s)return i+1;
+      }
+      return N;
+    };
+    const fromU=u=>{
+      if(!N)return data.min+Math.max(0,Math.min(1,u))*(data.max-data.min);
+      const clamped=Math.max(0,Math.min(N,u));
+      if(clamped>=N)return segs[N-1].e;
+      const idx=Math.floor(clamped),frac=Math.max(0,Math.min(1,(clamped-idx-0.06)/0.88));
+      return segs[idx].s+frac*(segs[idx].e-segs[idx].s);
+    };
+    const uMax=N||1,uA=toU(a),uB=Math.max(uA+1e-4,toU(b)),uSpan=uB-uA;
+    const scale=t=>left+(toU(t)-uA)/uSpan*span;
+    const key=[datasetKey,M.events.length,data.runs.length,w,a,b,view.session,N].join('|');
     if(timelineBase?.key!==key){
-      const runs=ReviewData.scoped(data,view),claims=data.claims.filter(c=>ReviewData.inRange(c,view));
-      let svg='<svg viewBox="0 0 '+w+' 86" role="group" aria-label="声明、执行与文件修改时间轴"><defs><clipPath id="timeline-clip"><rect x="'+(left-5)+'" y="0" width="'+(span+10)+'" height="86"/></clipPath></defs>';
-      [16,42,66].forEach((y,i)=>{svg+='<text x="2" y="'+(y+3.5)+'" class="chart-subtitle">'+['AI 声明','测试循环','文件修改'][i]+'</text><path d="M'+left+' '+y+'H'+(w-right)+'" stroke="#e5e0d5"/>';});
-      for(let i=0;i<6;i++){const x=left+i/5*span;svg+='<path d="M'+x+' 8V72" stroke="#eeeadf"/><text x="'+x+'" y="83" text-anchor="'+(i===0?'start':i===5?'end':'middle')+'" class="chart-subtitle">'+time(a+(b-a)*i/5)+'</text>';}
-      svg+='<g clip-path="url(#timeline-clip)"><g id="time-links" pointer-events="none"></g><g id="time-runs">';
-      for(const r of runs){const x=scale(r.time);svg+='<circle class="time-event" role="button" tabindex="0" data-time-run="'+E(r.id)+'" cx="'+x+'" cy="42" r="2.8" fill="#8faac6"><title>'+E(cycleLabel(r.id)??runLabel(r))+' · '+runLabel(r)+' · '+time(r.time)+' · '+r.items.length+' 实例</title></circle>';}
+      const runs=ReviewData.scoped(data,view);
+      let svg='<svg viewBox="0 0 '+w+' 60" role="group" aria-label="按对话轮次均匀分布的测试循环与文件修改时间轴"><defs><clipPath id="timeline-clip"><rect x="'+(left-5)+'" y="0" width="'+(span+10)+'" height="60"/></clipPath></defs>';
+      svg+='<g clip-path="url(#timeline-clip)"><rect id="time-turn-band" y="4" height="44" fill="rgba(29,78,216,0.06)" rx="2" visibility="hidden"/></g>';
+      [16,38].forEach((y,i)=>{svg+='<text x="2" y="'+(y+3.5)+'" class="chart-subtitle">'+['测试循环','文件修改'][i]+'</text><path d="M'+left+' '+y+'H'+(w-right)+'" stroke="#e5e0d5"/>';});
+      if(N){
+        const visStart=Math.max(0,Math.floor(uA)),visEnd=Math.min(N-1,Math.ceil(uB)-1),visCount=Math.max(1,visEnd-visStart+1);
+        const step=Math.max(1,Math.ceil(visCount/8));
+        for(let i=visStart;i<=visEnd;i++){
+          const x0=left+(i-uA)/uSpan*span,xMid=left+(i+0.5-uA)/uSpan*span;
+          if(x0>=left-1&&x0<=w-right+1)svg+='<path d="M'+x0+' 5V48" stroke="#eeeadf"/>';
+          if((i-visStart)%step===0||i===visEnd){
+            if(xMid>=left&&xMid<=w-right)svg+='<text x="'+xMid+'" y="57" text-anchor="middle" class="chart-subtitle time-turn-tick" data-time-turn="'+E(segs[i].turn.key)+'" style="cursor:pointer"><title>'+E(segs[i].label)+' · '+time(segs[i].turn.start)+'</title>'+E(segs[i].label)+'</text>';
+          }
+        }
+      }else{
+        for(let i=0;i<6;i++){const x=left+i/5*span;svg+='<path d="M'+x+' 5V48" stroke="#eeeadf"/><text x="'+x+'" y="57" text-anchor="'+(i===0?'start':i===5?'end':'middle')+'" class="chart-subtitle">'+time(a+(b-a)*i/5)+'</text>';}
+      }
+      svg+='<g clip-path="url(#timeline-clip)"><g id="time-runs">';
+      for(const r of runs){const x=scale(r.time);svg+='<circle class="time-event" role="button" tabindex="0" data-time-run="'+E(r.id)+'" cx="'+x+'" cy="16" r="2.8" fill="#8faac6"><title>'+E(cycleLabel(r.id)??runLabel(r))+' · '+runLabel(r)+' · '+time(r.time)+' · '+r.items.length+' 实例</title></circle>';}
       svg+='</g>';
-      for(const c of claims){const x=scale(c.time);svg+='<path class="time-event" role="button" tabindex="0" data-time-claim="'+c.id+'" d="M'+x+' 11l4.5 5-4.5 5-4.5-5Z" fill="#fcfbf8" stroke="'+(c.candidates.length?'#2d5584':'#c85a32')+'" stroke-width="1.3"><title>C'+(c.id+1)+' · '+c.reported_passes+' passed · '+c.candidates.length+' 候选\n'+time(c.time)+'</title></path>';}
-      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path d="M'+x+' '+(test?59:66)+'v6" stroke="'+(test?'#567da8':'#c85a32')+'" stroke-width="1.2" opacity=".78"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
+      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path d="M'+x+' '+(test?31:38)+'v6" stroke="'+(test?'#567da8':'#c85a32')+'" stroke-width="1.2" opacity=".78"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
       svg+='<path id="time-cursor" stroke="#1d4ed8" stroke-width="1.2" opacity=".65"/></g></svg>';
       const host=$('timeline');host.innerHTML=svg;
-      host.onclick=e=>{const run=e.target.closest('[data-time-run]'),claim=e.target.closest('[data-time-claim]');if(run)selectRun(run.dataset.timeRun);else if(claim)selectClaim(claim.dataset.timeClaim);};
-      timelineBase={key,runs,claims,runNodes:new Map([...host.querySelectorAll('[data-time-run]')].map(el=>[el.dataset.timeRun,el])),claimNodes:new Map([...host.querySelectorAll('[data-time-claim]')].map(el=>[Number(el.dataset.timeClaim),el])),selected:new Set(),highlighted:new Set()};
-      const fullSpan=data.max-data.min||1,bins=Array(100).fill(0);
-      for(const r of data.runs)if(view.session==='all'||r.session===view.session)bins[Math.min(99,Math.max(0,Math.floor((r.time-data.min)/fullSpan*100)))]++;
-      const max=Math.max(1,...bins),xa=left+(a-data.min)/fullSpan*span,xb=left+(b-data.min)/fullSpan*span;
-      $('time-overview').innerHTML='<svg viewBox="0 0 '+w+' 22" aria-label="全时段运行密度与刷选范围"><text x="6" y="14" class="chart-subtitle">概览</text>'+bins.map((n,i)=>'<rect x="'+(left+i*span/100)+'" y="'+(19-n/max*15)+'" width="'+Math.max(.6,span/100-1)+'" height="'+(n/max*15)+'" fill="#cfc9ba"/>').join('')+'<rect x="'+xa+'" y="1" width="'+Math.max(2,xb-xa)+'" height="20" fill="rgba(29,78,216,0.10)" stroke="#88a8f0"/><path d="M'+xa+' 1v20M'+xb+' 1v20" stroke="#1d4ed8" stroke-width="2"/></svg>';
+      host.onclick=e=>{
+        const run=e.target.closest('[data-time-run]'),turnTick=e.target.closest('[data-time-turn]');
+        if(run)selectRun(run.dataset.timeRun);else if(turnTick)selectTurn(turnTick.dataset.timeTurn);
+      };
+      timelineBase={key,runs,segs,uA,uSpan,left,span,runNodes:new Map([...host.querySelectorAll('[data-time-run]')].map(el=>[el.dataset.timeRun,el])),selected:new Set()};
+      const bins=Array(100).fill(0);
+      for(const r of data.runs)if(view.session==='all'||r.session===view.session)bins[Math.min(99,Math.max(0,Math.floor(toU(r.time)/uMax*100)))]++;
+      const max=Math.max(1,...bins),xa=left+uA/uMax*span,xb=left+uB/uMax*span;
+      $('time-overview').innerHTML='<svg viewBox="0 0 '+w+' 22" aria-label="全时段轮次密度与刷选范围"><text x="6" y="14" class="chart-subtitle">概览</text>'+bins.map((n,i)=>'<rect x="'+(left+i*span/100)+'" y="'+(19-n/max*15)+'" width="'+Math.max(.6,span/100-1)+'" height="'+(n/max*15)+'" fill="#cfc9ba"/>').join('')+'<rect x="'+xa+'" y="1" width="'+Math.max(2,xb-xa)+'" height="20" fill="rgba(29,78,216,0.10)" stroke="#88a8f0"/><path d="M'+xa+' 1v20M'+xb+' 1v20" stroke="#1d4ed8" stroke-width="2"/></svg>';
       const overview=$('time-overview');let drag=null;
-      const position=e=>{const box=overview.getBoundingClientRect(),x=(e.clientX-box.left)/box.width*w;return Math.max(data.min,Math.min(data.max,data.min+(x-left)/span*fullSpan));};
-      overview.onpointerdown=e=>{drag=position(e);overview.setPointerCapture(e.pointerId);};
-      overview.onpointermove=e=>{if(drag==null)return;const end=position(e);$('timeline-range').textContent=time(Math.min(drag,end))+' — '+time(Math.max(drag,end));};
-      overview.onpointerup=e=>{if(drag==null)return;const start=drag;drag=null;const end=position(e);if(Math.abs(end-start)>fullSpan/200)setRange(start,end);};
+      const positionU=e=>{const box=overview.getBoundingClientRect(),x=(e.clientX-box.left)/box.width*w;return Math.max(0,Math.min(uMax,(x-left)/span*uMax));};
+      overview.onpointerdown=e=>{drag=positionU(e);overview.setPointerCapture(e.pointerId);};
+      overview.onpointermove=e=>{if(drag==null)return;const end=positionU(e),lo=Math.min(drag,end),hi=Math.max(drag,end);$('timeline-range').textContent=N?segs[Math.min(N-1,Math.floor(lo))].label+' — '+segs[Math.min(N-1,Math.floor(hi))].label:time(fromU(lo))+' — '+time(fromU(hi));};
+      overview.onpointerup=e=>{if(drag==null)return;const start=drag;drag=null;const end=positionU(e);if(Math.abs(end-start)>uMax/200)setRange(fromU(Math.min(start,end)),fromU(Math.max(start,end)));};
       overview.onpointercancel=()=>{drag=null;};overview.ondblclick=()=>setRange(data.min,data.max);
     }
-    const base=timelineBase,claim=data.claims.find(c=>c.id===view.claim),selected=new Set(view.runIds);
-    const linked=claim?[claim]:base.claims.filter(c=>c.candidates.some(id=>selected.has(id))),highlighted=new Set(linked.map(c=>c.id));
+    const base=timelineBase,selected=new Set(view.runIds);
+    const band=$('time-turn-band');
+    if(band){
+      const activeSeg=base.segs?.find(g=>g.turn.key===view.turn);
+      if(activeSeg){
+        const bx=base.left+(activeSeg.i-base.uA)/base.uSpan*base.span,bw=base.span/base.uSpan;
+        band.setAttribute('x',bx);band.setAttribute('width',Math.max(2,bw));band.setAttribute('visibility','visible');
+      }else band.setAttribute('visibility','hidden');
+    }
     for(const id of new Set([...base.selected,...selected])){
       if(base.selected.has(id)===selected.has(id))continue;
       const node=base.runNodes.get(id);if(!node)continue;const isActive=selected.has(id);
       node.setAttribute('r',isActive?'4.4':'2.8');node.setAttribute('fill',isActive?'#1d4ed8':'#8faac6');if(isActive)node.parentNode.append(node);
     }
-    for(const id of new Set([...base.highlighted,...highlighted]))if(base.highlighted.has(id)!==highlighted.has(id))base.claimNodes.get(id)?.setAttribute('fill',highlighted.has(id)?'#1d4ed8':'#fcfbf8');
-    base.selected=selected;base.highlighted=highlighted;
-    const selectionKey=[view.claim,...view.runIds].join('|');
-    if(base.selectionKey!==selectionKey){
-      base.selectionKey=selectionKey;let links='';
-      for(const c of linked)for(const id of c.candidates){const r=data.runById.get(id);if(!r||!ReviewData.inRange(r,view)||(!claim&&!selected.has(id)))continue;const x=scale(r.time),xx=scale(c.time);links+='<path d="M'+x+' 42Q'+((x+xx)/2)+' 20 '+xx+' 16" fill="none" stroke="#1d4ed8" stroke-dasharray="3 2" opacity=".75"/>';}
-      $('time-links').innerHTML=links;
-    }
-    const cursor=scale(view.clock);$('time-cursor').setAttribute('d','M'+cursor+' 6V72');
+    base.selected=selected;
+    const cursor=scale(view.clock);$('time-cursor').setAttribute('d','M'+cursor+' 4V48');
     const selectedRun=view.runIds.length===1&&data.runById.get(view.runIds[0]);
     const runTag=selectedRun?(cycleLabels.get(selectedRun.id)?'循环 '+cycleLabels.get(selectedRun.id).index:runLabel(selectedRun))+' · ':'';
-    $('timeline-range').textContent=runTag+base.runs.length+' 运行 · '+base.claims.length+' 声明';
+    $('timeline-range').textContent=runTag+(N?N+' 轮 · ':'')+base.runs.length+' 运行';
     const rangeZoomed=view.range[0]>data.min+1500||view.range[1]<data.max-1500;
     const allBtn=$('time-all');if(allBtn)allBtn.disabled=!rangeZoomed;
   }
@@ -1071,8 +1137,8 @@
   $('map-zoom').onclick=()=>{const zoomed=$('map-zoom').closest('.panel').classList.toggle('is-zoomed');$('map-zoom').textContent=zoomed?'退出':'全屏';render();};
   $('inspector-toggle').onclick=()=>{const collapsed=document.body.classList.toggle('inspector-collapsed');$('inspector-toggle').textContent=collapsed?'展开':'收起';};
   $('time-all').onclick=()=>setRange(data.min,data.max);
-  const jump=delta=>{const claims=data.claims.filter(c=>ReviewData.inRange(c,view));const current=claims.findIndex(c=>c.id===view.claim);const i=current<0?(delta>0?0:claims.length-1):current+delta;if(claims[i])selectClaim(claims[i].id);};
-  $('time-previous').onclick=()=>jump(-1);$('time-next').onclick=()=>jump(1);
+  if($('time-previous'))$('time-previous').onclick=()=>{};
+  if($('time-next'))$('time-next').onclick=()=>{};
 
   function playbackTurns(){
     return primaryTurns();
@@ -1109,14 +1175,28 @@
     };
     tick();
   };
-  $('review-help').onclick=()=>$('review-guide').showModal();$('close-help').onclick=()=>$('review-guide').close();
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){stop();const zoomed=document.querySelector('.map-panel.is-zoomed');if(zoomed){zoomed.classList.remove('is-zoomed');$('map-zoom').textContent='全屏';}hideTip();}const target=e.target.closest?.('[role=button]');if(target&&['Enter',' '].includes(e.key)){e.preventDefault();target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
-  let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(M&&data)renderTimeline();},120);});
-  const mapHost=$('file-map');
-  const observer=new ResizeObserver(()=>{
-    if(M&&data&&flatHistory&&state.mapMode==='depth-flat'&&TestMapView.mapAspect(mapHost)!==state.flatAspect)AtlasViewsRender();
+  const fsBtn=$('workspace-fullscreen');
+  const syncFullscreenUI=()=>{
+    const active=document.body.classList.contains('is-fullscreen-fit');
+    if(fsBtn){fsBtn.textContent=active?'退出全屏':'全屏';fsBtn.setAttribute('aria-pressed',String(active));}
+    setTimeout(()=>{if(M&&data)renderTimeline();},140);
+  };
+  if(fsBtn)fsBtn.onclick=()=>{
+    const entering=!document.body.classList.contains('is-fullscreen-fit');
+    document.body.classList.toggle('is-fullscreen-fit',entering);
+    if(entering&&!document.fullscreenElement){document.documentElement.requestFullscreen?.().catch(()=>{});}
+    else if(!entering&&document.fullscreenElement){document.exitFullscreen?.().catch(()=>{});}
+    syncFullscreenUI();
+  };
+  document.addEventListener('fullscreenchange',()=>{
+    if(!document.fullscreenElement&&document.body.classList.contains('is-fullscreen-fit')){
+      document.body.classList.remove('is-fullscreen-fit');
+      syncFullscreenUI();
+    }
   });
-  observer.observe(mapHost);
+  $('review-help').onclick=()=>$('review-guide').showModal();$('close-help').onclick=()=>$('review-guide').close();
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){stop();const zoomed=document.querySelector('.map-panel.is-zoomed');if(zoomed){zoomed.classList.remove('is-zoomed');$('map-zoom').textContent='全屏';}if(document.body.classList.contains('is-fullscreen-fit')&&!document.fullscreenElement){document.body.classList.remove('is-fullscreen-fit');syncFullscreenUI();}hideTip();}const target=e.target.closest?.('[role=button]');if(target&&['Enter',' '].includes(e.key)){e.preventDefault();target.dispatchEvent(new MouseEvent('click',{bubbles:true}));}});
+  let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(M&&data)renderTimeline();},120);});
 
   root.TraceAtlasApp={
     loadBundle,setLoadProgress,finishLoadProgress,cancelLoad,

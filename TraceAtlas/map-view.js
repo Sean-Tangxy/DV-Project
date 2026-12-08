@@ -35,18 +35,25 @@
       const height=Math.max(...nodes.map(n=>n.y+n.r))+padding+radius;
       return {nodes,x0:-radius-padding,y0:-radius-padding,width:width+padding,height:height+padding};
     }
-    for(const {key,r,seed,index} of files){
-      const angle=index*2.39996323;
-      const sx=seed.x*.52+3*Math.cos(angle),sy=seed.y*.52+3*Math.sin(angle);
-      const clear=(x,y)=>nodes.every(node=>Math.hypot(x-node.x,y-node.y)>=r+node.r+gap);
-      let x=sx,y=sy;
-      if(!clear(x,y)){
-        search: for(let distance=4;;distance+=4){
-          const steps=Math.ceil(2*Math.PI*distance/5);
-          for(let step=0;step<steps;step++){
-            const a=angle+step*2*Math.PI/steps;
-            x=sx+distance*Math.cos(a);y=sy+distance*Math.sin(a);
-            if(clear(x,y))break search;
+    // Use only the stable relative direction from seed (recentered to current subset),
+    // and pack tightly from origin so partial-turn islands never have internal voids.
+    const cx=files.reduce((s,f)=>s+(f.seed?.x??0),0)/files.length;
+    const cy=files.reduce((s,f)=>s+(f.seed?.y??0),0)/files.length;
+    const ordered=[...files].sort((a,b)=>b.r-a.r||a.index-b.index);
+    const clear=(x,y,r)=>nodes.every(node=>Math.hypot(x-node.x,y-node.y)>=r+node.r+gap);
+    for(const {key,r,seed,index} of ordered){
+      const dx=(seed?.x??0)-cx,dy=(seed?.y??0)-cy;
+      const prefAngle=(dx||dy)?Math.atan2(dy,dx):index*2.39996323;
+      let x=0,y=0;
+      if(nodes.length&&!clear(0,0,r)){
+        search: for(let dist=r+gap;dist<600;dist+=3.5){
+          const steps=Math.max(12,Math.ceil(2*Math.PI*dist/5));
+          for(let s=0;s<steps;s++){
+            // Sweep symmetrically outward from preferred direction to preserve relative orientation
+            const dir=(s%2===0?1:-1)*Math.ceil(s/2);
+            const a=prefAngle+dir*(2*Math.PI/steps);
+            const tx=dist*Math.cos(a),ty=dist*Math.sin(a);
+            if(clear(tx,ty,r)){x=tx;y=ty;break search;}
           }
         }
       }
@@ -83,233 +90,152 @@
   }
 
   const mapAspect=host=>host.clientHeight?Math.max(.45,Math.min(3,Math.round(host.clientWidth/host.clientHeight*20)/20)):1;
+  const hash01=str=>{let h=2166136261>>>0;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0)/4294967296;};
 
-  function staggerIslands(islands,routes,history,layout,aspect){
+  function relaxArchipelago(islands,routes,history,coast,hasTerminal,layout){
     const byName=new Map(islands.map(island=>[island.group.name,island]));
     function setPosition(island,x,y){
       island.x=x;island.y=y;
       const {width,height,slotWidth}=island;
       const margin=(slotWidth-width)/2;
-      island.slot=[x-margin-4,y-4,x+width+margin+4,y+height+19];
+      island.slot=[x-margin-8,y-8,x+width+margin+8,y+height+25];
       island.footprint=island.shape.map(([a,b])=>[x+a,y+b]);
-      island.obstacles=[
-        {id:island.group.name,box:[x-1,y-1,x+width+1,y+height+1],polygon:island.footprint},
-        {id:island.group.name,box:[x-margin,y+height-3,x+width+margin,y+height+16]}
-      ];
     }
     const overlap=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
-    const hasTerminal=routes.some(route=>route.to==='unmapped');
-    const terminal=()=>[layout.terminalX-2,layout.terminalY-11,layout.terminalX+84,layout.terminalY+11];
-    for(const island of islands)setPosition(island,island.baseX,island.baseY);
-    if(islands.length>24){
-      const left=Math.min(...islands.map(i=>i.slot[0]));
-      const right=Math.max(...islands.map(i=>i.slot[2]),...(hasTerminal?[terminal()[2]]:[]));
-      const bottom=Math.max(90,...islands.map(i=>i.slot[3]),...(hasTerminal?[terminal()[3]]:[]));
-      return {coast:layout.coast,box:[left-16,-44,right-left+32,bottom+58]};
-    }
-    const flow=root.MapDepthFlow;
-    function clear(coast){
-      if(!routes.length)return true;
-      const footprints=new Map(islands.map(i=>[i.group.name,{coastline:i.footprint}]));
-      const obstacles=islands.flatMap(i=>i.obstacles);
-      if(hasTerminal)obstacles.push({id:'unmapped',box:terminal()});
-      return flow.clear(flow.geometry(routes,layout,footprints),obstacles,coast);
-    }
-    const coast=clear(null)?null:layout.coast;
-    const fits=island=>!islands.some(other=>other!==island&&overlap(island.slot,other.slot))&&
-      (!hasTerminal||!overlap(island.slot,terminal()));
-    const weights=new Map(islands.map(island=>[island,[]]));
-    for(const route of history){
-      const a=byName.get(route.from),b=byName.get(route.to);
-      if(a&&b){weights.get(a).push({other:b,weight:route.weight});weights.get(b).push({other:a,weight:route.weight});}
-    }
-    const strongest=Math.max(1,...history.map(route=>route.weight));
-    function score(island){
-      const sign=island.group.side==='test'?1:-1;
-      const dx=(island.x-island.baseX)*sign,dy=island.y-island.baseY;
-      let cost=(dx-island.preferredX)**2+(dy-island.preferredY)**2*1.1;
-      for(const {other,weight} of weights.get(island)){
-        const distance=island.y+island.height/2-other.y-other.height/2;
-        cost+=weight/strongest*distance**2*.75;
-      }
-      return cost;
-    }
-    for(let pass=0;pass<2;pass++)for(const island of islands){
-      const sign=island.group.side==='test'?1:-1;
-      const {baseX,baseY,preferredX,preferredY}=island;
-      const choices=[];
-      const dxs=new Set([preferredX,0,-44,-84,-124,28,54]);
-      const dys=new Set([preferredY,0,-22,22,-44,44]);
-      const original=[island.x,island.y];
-      const best=score(island);
-      for(const dx of dxs)for(const dy of dys){
-        const x=baseX+dx*sign,y=baseY+dy;
-        if(y<-3)continue;
-        setPosition(island,x,y);
-        const value=score(island);
-        if(value<best&&fits(island))choices.push({x,y,value});
-      }
-      choices.sort((a,b)=>a.value-b.value);
-      setPosition(island,...original);
-      for(const {x,y} of choices){
-        setPosition(island,x,y);
-        if(clear(coast))break;
-        setPosition(island,...original);
-      }
-    }
-    const fitCoast=coast&&clear(null)?null:coast;
-    const initialTerminalY=layout.terminalY;
-    const anchors=new Map(islands.map(i=>[i,[i.x,i.y]]));
-    const divide=(layout.coast[0]+layout.coast[1])/2;
-    const fitOrder=[...islands].sort((a,b)=>b.y-a.y);
+    for(const island of islands)setPosition(island,island.targetX,island.targetY);
+    if(!islands.length)return {coast,box:[0,-44,260,180]};
 
-    let terminalY=null;
-    function bounds(fixedTerminalY){
-      const contentBottom=Math.max(90,...islands.map(i=>i.slot[3]));
-      layout.terminalY=fixedTerminalY??Math.min(terminalY??Infinity,contentBottom+15);
-      const left=Math.min(...islands.map(i=>i.slot[0]),...(hasTerminal?[terminal()[0]]:[]));
-      const right=Math.max(...islands.map(i=>i.slot[2]),...(hasTerminal?[terminal()[2]]:[]));
-      return [left-28,-56,right-left+56,56+Math.max(contentBottom,hasTerminal?layout.terminalY+11:0)+16];
+    const activeEdges=routes.length?routes:history;
+    const weights=new Map(islands.map(island=>[island,[]]));
+    const edgeMap=new Map();
+    for(const r of history){const k=r.from+'|'+r.to;edgeMap.set(k,(edgeMap.get(k)??0)+r.weight*0.25);}
+    for(const r of routes){const k=r.from+'|'+r.to;edgeMap.set(k,(edgeMap.get(k)??0)+r.weight);}
+    let maxW=1;
+    for(const [k,w] of edgeMap){
+      const [from,to]=k.split('|'),a=byName.get(from),b=byName.get(to);
+      if(a&&b){weights.get(a).push({other:b,weight:w});weights.get(b).push({other:a,weight:w});if(w>maxW)maxW=w;}
     }
-    function fitScore(box){
-      const width=box[2]/aspect,height=box[3];
-      let displacement=0,flowSlope=0,vertical=0;
+
+    const leftIslands=islands.filter(i=>i.group.side==='test');
+    const rightIslands=islands.filter(i=>i.group.side!=='test');
+    const clampShore=island=>{
+      const margin=(island.slotWidth-island.width)/2;
+      if(island.group.side==='test'){
+        const maxX=coast[0]-island.width-Math.max(0,margin*0.4);
+        if(island.x>maxX)island.x=maxX;
+      }else{
+        const minX=coast[1]+Math.max(0,margin*0.4);
+        if(island.x<minX)island.x=minX;
+      }
+      if(island.y<0)island.y=0;
+    };
+
+    // Fast 24-step 2D organic relaxation: barycenter alignment + organic depth spring + 2D overlap repulsion + corridor clearance.
+    for(let iter=0;iter<24;iter++){
+      const damp=iter<14?0.34:0.2;
+      // 1. Cross-shore Y attraction + organic target anchor spring
       for(const island of islands){
-        const [anchorX,anchorY]=anchors.get(island);
-        displacement+=Math.abs(island.x-anchorX)+Math.abs(island.y-anchorY);
-        vertical+=island.y+island.height/2;
-        for(const {other,weight} of weights.get(island)){
-          flowSlope+=weight/strongest*Math.abs(island.y+island.height/2-other.y-other.height/2);
+        let fy=(island.targetY-island.y)*0.16;
+        let fx=(island.targetX-island.x)*0.22;
+        const links=weights.get(island);
+        if(links.length){
+          let sumY=0,sumW=0;
+          for(const {other,weight} of links){sumY+=(other.y+other.height/2)*weight;sumW+=weight;}
+          const desiredY=sumY/sumW-island.height/2;
+          fy+=(desiredY-island.y)*0.32;
         }
+        island.x+=fx*damp;
+        island.y+=fy*damp;
+        clampShore(island);
+        setPosition(island,island.x,island.y);
       }
-      return Math.max(width,height)-.12*Math.min(width,height)+.60*vertical/islands.length+
-        .08*displacement/islands.length+.08*flowSlope;
-    }
-    if(!islands.length)return {coast:fitCoast,box:[0,-44,260,180]};
-    // Place islands alongside neighboring footprints and compare the resulting SVG fit.
-    let box=bounds();
-    const pairs=history.filter(route=>byName.has(route.from)&&byName.has(route.to))
-      .sort((a,b)=>b.weight-a.weight).slice(0,5)
-      .map(route=>[byName.get(route.from),byName.get(route.to)]);
-    const onSide=(island,x)=>island.group.side==='test'?x+island.width/2<=divide-20:x+island.width/2>=divide+20;
-    function settleTerminal(){
-      if(!hasTerminal)return false;
-      const original=terminalY,score=fitScore(box);
-      for(const y of [layout.terminalY-36,layout.terminalY-60,layout.terminalY-96,layout.terminalY-132]){
-        if(y<40)continue;
-        terminalY=y;
-        const trialBox=bounds();
-        if(fitScore(trialBox)<score-.5&&islands.every(i=>!overlap(i.slot,terminal()))&&clear(fitCoast)){
-          box=trialBox;return true;
-        }
-      }
-      terminalY=original;bounds();
-      return false;
-    }
-    function settlePair(source,target){
-      const sx=source.x,sy=source.y,tx=target.x,ty=target.y,score=fitScore(box),choices=[];
-      // A linked pair can move up together when either endpoint alone would steepen its band.
-      for(const dy of [64,128,192,256])for(const dx of [0,52,104,156])for(const ex of [-36,0,52,104]){
-        if(Math.min(sy,ty)<dy||!onSide(source,sx-dx)||!onSide(target,tx+ex))continue;
-        setPosition(source,sx-dx,sy-dy);
-        setPosition(target,tx+ex,ty-dy);
-        const trialBox=bounds();
-        if(!fits(source)||!fits(target))continue;
-        const value=fitScore(trialBox);
-        if(value<score-.5)choices.push({dx,ex,dy,value});
-      }
-      choices.sort((a,b)=>a.value-b.value);
-      for(const {dx,ex,dy} of choices){
-        setPosition(source,sx-dx,sy-dy);
-        setPosition(target,tx+ex,ty-dy);
-        const trialBox=bounds();
-        if(clear(fitCoast)){box=trialBox;return true;}
-      }
-      setPosition(source,sx,sy);setPosition(target,tx,ty);
-      bounds();
-      return false;
-    }
-    function placeAlongside(a,b){
-      const ax=a.x,ay=a.y,bx=b.x,by=b.y,score=fitScore(box),choices=[];
-      const aPad=(a.slotWidth-a.width)/2+4,bPad=(b.slotWidth-b.width)/2+4;
-      for(const first of [a,b]){
-        const separation=first.width+aPad+bPad+10;
-        for(const left of [Math.min(ax,bx),Math.min(ax,bx)-55,Math.min(ax,bx)-110]){
-          const x1=first===a?left:left+separation,x2=first===b?left:left+separation;
-          if(!onSide(a,x1)||!onSide(b,x2))continue;
-          for(const y of [Math.min(ay,by),Math.min(ay,by)-56,Math.min(ay,by)-112]){
-            if(y<0)continue;
-            for(const shift of [20,64,108]){
-              setPosition(a,x1,y);setPosition(b,x2,y+shift);
-              const trialBox=bounds(),value=fitScore(trialBox);
-              if(value<score-.5&&fits(a)&&fits(b))choices.push({x1,x2,y,shift,value});
+
+      // 2. Same-shore 2D overlap repulsion
+      for(const shore of [leftIslands,rightIslands]){
+        for(let i=0;i<shore.length;i++){
+          for(let j=i+1;j<shore.length;j++){
+            const a=shore[i],b=shore[j];
+            if(!overlap(a.slot,b.slot))continue;
+            const ox=Math.min(a.slot[2],b.slot[2])-Math.max(a.slot[0],b.slot[0]);
+            const oy=Math.min(a.slot[3],b.slot[3])-Math.max(a.slot[1],b.slot[1]);
+            const acx=a.x+a.width/2,acy=a.y+a.height/2;
+            const bcx=b.x+b.width/2,bcy=b.y+b.height/2;
+            if(oy<=ox*1.15){
+              const push=(oy/2+2)*(acy<=bcy?-1:1);
+              a.y+=push;b.y-=push;
+            }else{
+              const push=(ox/2+2)*(acx<=bcx?-1:1);
+              a.x+=push;b.x-=push;
             }
+            clampShore(a);clampShore(b);
+            setPosition(a,a.x,a.y);setPosition(b,b.x,b.y);
           }
         }
       }
-      choices.sort((p,q)=>p.value-q.value);
-      for(const {x1,x2,y,shift} of choices){
-        setPosition(a,x1,y);setPosition(b,x2,y+shift);
-        const trialBox=bounds();
-        if(clear(fitCoast)){box=trialBox;return true;}
-      }
-      setPosition(a,ax,ay);setPosition(b,bx,by);
-      bounds();
-      return false;
-    }
-    for(let pass=0;pass<4;pass++){
-      let moved=settleTerminal();
-      for(const [source,target] of pairs)if(settlePair(source,target))moved=true;
-      for(const [i,island] of fitOrder.entries()){
-        for(const neighbor of fitOrder.slice(i+1)){
-          if(neighbor.group.side===island.group.side&&placeAlongside(island,neighbor))moved=true;
-        }
-      }
-      for(const island of fitOrder){
-        const {x,y,slotWidth,width,height,group}=island,margin=(slotWidth-width)/2+4;
-        const boundary=divide+(group.side==='test'?-20:20)-width/2;
-        const xs=new Set([x,island.baseX,x-72,x-36,x+36,x+72,boundary]),
-          ys=new Set([y,0,y-84,y-42,y+42]);
-        for(const other of islands){
-          if(other===island)continue;
-          ys.add(other.y+(other.height-height)/2);
-          if(other.group.side!==group.side)continue;
-          xs.add(other.slot[0]-width-margin-8);
-          xs.add(other.slot[2]+margin+8);
-          ys.add(other.y);
-          ys.add(other.slot[3]+10);
-          ys.add(other.slot[1]-height-25);
-        }
-        const score=fitScore(box),choices=[];
-        for(const left of xs){
-          if(!onSide(island,left))continue;
-          for(const top of ys){
-            if(top<0||(left===x&&top===y))continue;
-            setPosition(island,left,top);
-            const trialBox=bounds();
-            if(!fits(island))continue;
-            const value=fitScore(trialBox);
-            if(value<score-.5)choices.push({left,top,value});
+
+      // 3. Zero-occlusion ribbon exit corridor clearance (O(E * N) fast AABB check)
+      for(const r of activeEdges){
+        const a=byName.get(r.from),b=byName.get(r.to);
+        const halfBand=Math.min(18,Math.max(4,r.weight/maxW*14))+5;
+        if(a&&a.x+a.width<coast[0]-4){
+          const cy=a.y+a.height/2,corr=[a.x+a.width+2,cy-halfBand,coast[0],cy+halfBand];
+          for(const other of leftIslands){
+            if(other===a||!overlap(corr,other.slot))continue;
+            const ocy=other.y+other.height/2;
+            const shift=ocy>=cy?(corr[3]-other.slot[1]+4):-(other.slot[3]-corr[1]+4);
+            other.y+=shift*0.65;
+            if(Math.abs(shift)>24)a.x=Math.min(coast[0]-a.width,a.x+14);
+            clampShore(other);clampShore(a);
+            setPosition(other,other.x,other.y);setPosition(a,a.x,a.y);
           }
         }
-        setPosition(island,x,y);
-        box=bounds();
-        choices.sort((a,b)=>a.value-b.value);
-        for(const choice of choices){
-          setPosition(island,choice.left,choice.top);
-          const trialBox=bounds();
-          if(clear(fitCoast)){box=trialBox;moved=true;break;}
-          setPosition(island,x,y);
-          bounds();
+        if(b&&b.x>coast[1]+4){
+          const cy=b.y+b.height/2,corr=[coast[1],cy-halfBand,b.x-2,cy+halfBand];
+          for(const other of rightIslands){
+            if(other===b||!overlap(corr,other.slot))continue;
+            const ocy=other.y+other.height/2;
+            const shift=ocy>=cy?(corr[3]-other.slot[1]+4):-(other.slot[3]-corr[1]+4);
+            other.y+=shift*0.65;
+            if(Math.abs(shift)>24)b.x=Math.max(coast[1],b.x-14);
+            clampShore(other);clampShore(b);
+            setPosition(other,other.x,other.y);setPosition(b,b.x,b.y);
+          }
         }
       }
-      if(!moved)break;
     }
-    if(!clear(fitCoast)){
-      for(const [island,[x,y]] of anchors)setPosition(island,x,y);
-      return {coast:fitCoast,box:bounds(initialTerminalY)};
+
+    // Final overlap cleanup pass so no two island polygons or labels ever touch
+    for(let pass=0;pass<20;pass++){
+      let dirty=false;
+      for(const shore of [leftIslands,rightIslands]){
+        for(let i=0;i<shore.length;i++)for(let j=i+1;j<shore.length;j++){
+          const a=shore[i],b=shore[j];
+          if(!overlap(a.slot,b.slot))continue;
+          dirty=true;
+          const oy=Math.min(a.slot[3],b.slot[3])-Math.max(a.slot[1],b.slot[1]);
+          const dir=(a.y+a.height/2)<=(b.y+b.height/2)?-1:1;
+          a.y+=dir*(oy/2+4);b.y-=dir*(oy/2+4);
+          clampShore(a);clampShore(b);
+          setPosition(a,a.x,a.y);setPosition(b,b.x,b.y);
+        }
+      }
+      if(!dirty)break;
     }
-    return {coast:fitCoast&&clear(null)?null:fitCoast,box};
+
+    // Normalize top padding neatly to y >= 0
+    const minY=Math.min(...islands.map(i=>i.y));
+    if(minY>10||minY<0){
+      const dy=minY<0?-minY:-(minY-6);
+      for(const island of islands)setPosition(island,island.x,island.y+dy);
+    }
+
+    const contentBottom=Math.max(90,...islands.map(i=>i.slot[3]));
+    layout.terminalY=contentBottom+14;
+    const termBox=[layout.terminalX-2,layout.terminalY-11,layout.terminalX+84,layout.terminalY+11];
+    const left=Math.min(...islands.map(i=>i.slot[0]),...(hasTerminal?[termBox[0]]:[]));
+    const right=Math.max(...islands.map(i=>i.slot[2]),...(hasTerminal?[termBox[2]]:[]));
+    const bottom=Math.max(contentBottom,hasTerminal?layout.terminalY+12:0);
+    return {coast,box:[left-24,-52,right-left+48,52+bottom+16]};
   }
 
   const flatLayouts=new WeakMap(),flatSkeletons=new WeakMap(),flowScopes=new WeakMap();
@@ -327,91 +253,149 @@
     }
     return flatSkeletons.get(M);
   }
-  function layoutFlatDepth(atlas,skeletonStats,skeletonRoutes,aspect){
-    // Only terminal activity/topology can invalidate geometry (including live append).
-    const signature=JSON.stringify([[...skeletonStats].map(([key,s])=>[key,s.count]),skeletonRoutes.map(r=>[r.from,r.to,r.weight])]);
+  function layoutFlatDepth(atlas,currentStats,skeletonStats,skeletonRoutes,currentRoutes){
+    const cur=currentStats??skeletonStats;
+    const activeRoutes=currentRoutes??skeletonRoutes;
+    const signature=JSON.stringify([
+      [...cur].map(([key,s])=>[key,s.count]),
+      activeRoutes.map(r=>[r.from,r.to,Math.round(r.weight*10)]),
+      skeletonRoutes.length
+    ]);
     let cached=flatLayouts.get(atlas);
-    if(cached?.signature!==signature){cached={signature,aspects:new Map()};flatLayouts.set(atlas,cached);}
-    if(cached.aspects.has(aspect))return cached.aspects.get(aspect);
-    const layout=buildFlatDepth(atlas,skeletonStats,skeletonRoutes,aspect);
-    cached.aspects.set(aspect,layout);
+    if(cached?.signature===signature)return cached.layout;
+    const layout=buildFlatDepth(atlas,cur,skeletonStats,skeletonRoutes,activeRoutes);
+    flatLayouts.set(atlas,{signature,layout});
     return layout;
   }
-  function buildFlatDepth(atlas,stats,routes,aspect){
-    const history=routes;
-    const positions=new Map(),regions=new Map();
-    const minRadius=9.5,maxRadius=32;
-    const maxCount=[...stats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
+  function buildFlatDepth(atlas,currentStats,historyStats,historyRoutes,currentRoutes){
+    const positions=new Map(),regions=new Map(),islandMeta=new Map();
+    const minRadius=8.5,maxRadius=28;
+    const turnMax=[...currentStats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
+    const histMax=[...historyStats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
     const islands=[];
     for(const group of atlas.groups){
+      if(group.name==='test::cluster::unmapped')continue;
       const files=[];
       for(const [index,file] of group.files.entries()){
-        const key=file.path.toLowerCase(),entry=stats.get(key);
+        const key=file.path.toLowerCase(),entry=currentStats.get(key);
         if(!entry)continue;
-        const areaFraction=(entry.count/maxCount)**.75;
-        const r=Math.sqrt(minRadius**2+(maxRadius**2-minRadius**2)*areaFraction);
-        files.push({key,r,seed:group.cells[index],index});
+        const histEntry=historyStats.get(key);
+        const turnFrac=(entry.count/turnMax)**.72;
+        const histFrac=((histEntry?.count??entry.count)/histMax)**.72;
+        const blended=entry.count>0?(0.68*turnFrac+0.32*histFrac):0;
+        const r=entry.count>0?Math.sqrt(minRadius**2+(maxRadius**2-minRadius**2)*blended):6.6;
+        files.push({key,r,seed:group.cells[index],index,count:entry.count});
       }
       if(!files.length)continue;
       const packed=packIslandFiles(files,atlas.groups.length>24);
       const label=group.label.length>19?'…'+group.label.split('/').at(-1).slice(-17):group.label;
-      const labelWidth=[...label].reduce((w,c)=>w+(/[^\x00-\x7f]/.test(c)?14:8.5),30);
+      const labelWidth=[...label].reduce((w,c)=>w+(/[^\x00-\x7f]/.test(c)?14:8.5),28);
       const shape=hull(packed.nodes.flatMap(n=>hex(n.x-packed.x0,n.y-packed.y0,n.r+8)));
-      islands.push({group,...packed,label,shape,slotWidth:Math.max(packed.width,labelWidth,72)});
+      islands.push({group,...packed,label,shape,slotWidth:Math.max(packed.width,labelWidth,68),satellite:false,unmappedCluster:group.name==='test::cluster::unmapped'});
     }
-    if(!islands.length)return {positions,regions,footprints:new Map(),lanes:{test:{left:0,right:170},product:{left:390,right:560}},terminalX:402,terminalY:13,box:[0,-40,600,320],coast:[170,390]};
-    const connected=new Set(history.flatMap(route=>[route.from,route.to]));
+    if(!islands.length)return {positions,regions,islandMeta,footprints:new Map(),lanes:{test:{left:0,right:170},product:{left:350,right:520}},terminalX:362,terminalY:13,box:[0,-40,600,320],coast:[170,350]};
+
+    // Use full-history topology for connected vs satellite membership so islands never
+    // jump between main shore and satellite pockets when switching turns.
+    const topoRoutes=historyRoutes.length?historyRoutes:currentRoutes;
+    const connectedSet=new Set(topoRoutes.flatMap(route=>[route.from,route.to]));
     const tests=islands.filter(i=>i.group.side==='test'),products=islands.filter(i=>i.group.side!=='test');
-    const [leftShore,rightShore]=orderShore(tests.filter(i=>connected.has(i.group.name)),products.filter(i=>connected.has(i.group.name)),history);
-    const testWidth=Math.max(170,...tests.map(i=>i.slotWidth)),productWidth=Math.max(170,...products.map(i=>i.slotWidth));
-    const coast=[testWidth,testWidth+220];
-    const right=coast[1]+productWidth,gap=24;
+    const unmappedIsland=tests.find(i=>i.unmappedCluster)??null;
+    const leftConnRaw=tests.filter(i=>!i.unmappedCluster&&connectedSet.has(i.group.name));
+    const rightConnRaw=products.filter(i=>connectedSet.has(i.group.name));
+    const [leftShore,rightShore]=orderShore(leftConnRaw,rightConnRaw,topoRoutes);
+    const leftSat=tests.filter(i=>!i.unmappedCluster&&!connectedSet.has(i.group.name));
+    const rightSat=products.filter(i=>!connectedSet.has(i.group.name));
+    leftSat.forEach(i=>{i.satellite=true;});
+    rightSat.forEach(i=>{i.satellite=true;});
+
+    const maxLeftW=Math.max(110,...tests.map(i=>i.slotWidth));
+    const maxRightW=Math.max(110,...products.map(i=>i.slotWidth));
+    const straitW=Math.max(150,Math.min(220,165+Math.max(leftShore.length,rightShore.length)*6));
+    const coast=[maxLeftW+120,maxLeftW+120+straitW];
+    const gap=28;
     const shoreHeight=shore=>shore.reduce((h,i)=>h+i.height+gap,0);
-    const height=Math.max(shoreHeight(leftShore),shoreHeight(rightShore));
-    function placeShore(shore,side){
-      let y=(height-shoreHeight(shore))/2;
-      const stagger=side==='test'?[-102,26,-42,50,-82]:[40,-98,28,-63,50];
+    const mainHeight=Math.max(120,shoreHeight(leftShore),shoreHeight(rightShore));
+
+    // Organic 2D staggered placement for connected shores (never a rigid vertical line!)
+    const staggerPattern=[0.24,0.96,0.46,0.08,0.82,0.34,0.68];
+    function placeConnectedShore(shore,side){
+      let y=(mainHeight-shoreHeight(shore))/2;
+      const n=shore.length;
+      const maxStagger=n<=1?18:Math.min(115,62+n*10);
       for(const [i,island] of shore.entries()){
+        const h=hash01(island.group.name);
+        const arc=n>2?Math.sin(i/(n-1)*Math.PI)*20:0;
+        const tier=staggerPattern[i%staggerPattern.length]*maxStagger;
+        const depth=tier+(h-0.5)*28+(i%2===0?arc*0.35:-arc*0.2);
         const margin=(island.slotWidth-island.width)/2;
-        island.baseX=side==='test'?coast[0]-island.width-margin:coast[1]+margin;
-        island.baseY=y;
-        island.preferredX=stagger[i%stagger.length];
-        island.preferredY=[0,22,-17,9,-26][i%5];
+        island.targetX=side==='test'
+          ?coast[0]-island.width-Math.max(0,margin*0.4)-Math.max(4,depth)
+          :coast[1]+Math.max(0,margin*0.4)+Math.max(4,depth);
+        island.targetY=Math.max(0,y+(h-0.5)*12);
         y+=island.height+gap;
       }
     }
-    placeShore(leftShore,'test');placeShore(rightShore,'product');
-    const flowLayout={coast,terminalY:height+13,terminalX:coast[1]+12};
-    function placeShelf(shelf,left,width){
-      let x=left,y=0,rowHeight=0;
-      for(const island of shelf){
-        if(x>left&&x+island.slotWidth>left+width){x=left;y+=rowHeight;rowHeight=0;}
-        island.baseX=x+(island.slotWidth-island.width)/2;
-        island.baseY=y;
-        island.preferredX=island.preferredY=0;
-        x+=island.slotWidth+12;rowHeight=Math.max(rowHeight,island.height+gap);
-      }
+    placeConnectedShore(leftShore,'test');
+    placeConnectedShore(rightShore,'product');
+
+    // Tuck satellite (unreferenced) islands into compact wrapped pockets above/below the main cluster
+    function placeSatellites(satellites,shore,side){
+      if(!satellites.length)return;
+      const maxBandW=Math.max(220,(side==='test'?maxLeftW:maxRightW)*2.1);
+      const anchorTop=shore.length?Math.min(...shore.map(i=>i.targetY)):12;
+      const anchorBottom=shore.length?Math.max(...shore.map(i=>i.targetY+i.height+gap)):12;
+      const topGroup=satellites.filter((_,idx)=>idx%2===0);
+      const botGroup=satellites.filter((_,idx)=>idx%2===1);
+      const layoutPocket=(group,startY,growUp)=>{
+        let cx=0,rowH=0,cy=startY;
+        for(const island of group){
+          const stepW=island.slotWidth+16;
+          if(cx>0&&cx+stepW>maxBandW){
+            cx=0;
+            cy+=growUp?-(rowH+gap):(rowH+gap);
+            rowH=0;
+          }
+          const jitter=(hash01(island.group.name)-0.5)*10;
+          island.targetX=side==='test'
+            ?coast[0]-28-cx-island.width
+            :coast[1]+22+cx;
+          island.targetY=Math.max(0,(growUp?cy-island.height-gap:cy)+jitter);
+          cx+=stepW;
+          rowH=Math.max(rowH,island.height);
+        }
+      };
+      layoutPocket(topGroup,anchorTop,true);
+      layoutPocket(botGroup,anchorBottom,false);
     }
-    const testShelf=tests.filter(i=>!connected.has(i.group.name)),productShelf=products.filter(i=>!connected.has(i.group.name));
-    function shelfWidth(items){
-      return items.length?Math.max(...items.map(i=>i.slotWidth),Math.sqrt(items.reduce((area,i)=>area+(i.slotWidth+12)*(i.height+gap),0))*1.22):0;
+    placeSatellites(leftSat,leftShore,'test');
+    placeSatellites(rightSat,rightShore,'product');
+
+    // Place "缺少映射" neatly at the lower-left bay of the test shore
+    if(unmappedIsland){
+      const leftBottom=leftShore.length?Math.max(...leftShore.map(i=>i.targetY+i.height+gap)):mainHeight*0.5;
+      unmappedIsland.targetX=coast[0]-unmappedIsland.width-42;
+      unmappedIsland.targetY=leftBottom+6;
     }
-    const extraLeft=shelfWidth(testShelf),extraRight=shelfWidth(productShelf);
-    const leftEdge=leftShore.length&&extraLeft?-extraLeft-18:0;
-    const rightShelf=rightShore.length?right+18:coast[1];
-    placeShelf(testShelf,leftEdge,extraLeft);placeShelf(productShelf,rightShelf,extraRight);
-    const fit=staggerIslands(islands,routes,history,flowLayout,aspect);
+
+    const hasTerminal=currentRoutes.some(r=>r.to==='unmapped');
+    const flowLayout={coast,terminalY:mainHeight+14,terminalX:coast[1]+12};
+    const fit=relaxArchipelago(islands,currentRoutes,historyRoutes,coast,hasTerminal,flowLayout);
+
     const footprints=new Map();
     for(const island of islands){
-      const {x,y,width,height,label,group,footprint}=island;
-      for(const node of island.nodes)positions.set(node.key,{x:x+(node.x-island.x0),y:y+(node.y-island.y0),maxR:node.r,maxCount:stats.get(node.key).count});
+      const {x,y,width,height,label,group,footprint,satellite,unmappedCluster}=island;
+      for(const node of island.nodes){
+        positions.set(node.key,{x:x+(node.x-island.x0),y:y+(node.y-island.y0),r:node.r,maxR:node.r,maxCount:currentStats.get(node.key)?.count??0});
+      }
       regions.set(group.name,{x:x+width/2,y:y+height+12,label});
-      footprints.set(group.name,{coastline:footprint});
+      islandMeta.set(group.name,{satellite,unmappedCluster});
+      footprints.set(group.name,{coastline:footprint,center:[x+width/2,y+height/2]});
     }
     const lane=(items,left,right)=>items.length?
       {left:Math.min(...items.map(i=>i.slot[0])),right:Math.max(...items.map(i=>i.slot[2]))}:{left,right};
-    const lanes={test:lane(tests,0,coast[0]),product:lane(products,coast[1],right)};
-    return {positions,regions,footprints,lanes,terminalX:flowLayout.terminalX,terminalY:flowLayout.terminalY,...fit};
+    const lanes={test:lane(tests,0,coast[0]),product:lane(products,coast[1],coast[1]+maxRightW)};
+    return {positions,regions,islandMeta,footprints,lanes,terminalX:flowLayout.terminalX,terminalY:flowLayout.terminalY,...fit};
   }
 
   function shore(polygon,center,toward){
@@ -474,7 +458,7 @@
     ]);
     const signature=structuralSignature(),previous=host._mapRender;
     const fastSelection=!(raised&&renderer)&&previous?.model===M&&previous.atlas===atlas&&previous.signature===signature&&previous.svg===host.querySelector('.map-interaction');
-    const layout=fastSelection?previous.layout:flatDepth?layoutFlatDepth(atlas,history.stats,history.routes,state.flatAspect):null;
+    const layout=fastSelection?previous.layout:flatDepth?layoutFlatDepth(atlas,stats,history.stats,history.routes,flowScope?.routes??[]):null;
     const project=(x,y,z=0)=>raised?Map3D.project([x,y,z]):[x,y];
     const position=f=>(layout?.positions??atlas.positions).get(f.toLowerCase());
     const at=f=>{const p=position(f);return project(p.x,p.y);};
@@ -497,7 +481,7 @@
     const svgBox=' viewBox="'+fit.join(' ')+'" preserveAspectRatio="xMidYMid meet"';
     const islandFootprints=new Map();
     let ground='',groundLinks='',groundCounts='',groundHits='',islandLabels='',arrows='';
-    const testStats=[...stats.values()].filter(s=>s.file.side==='test'),productStats=[...stats.values()].filter(s=>s.file.side!=='test');
+    const testStats=[...stats.values()].filter(s=>s.file.side==='test'&&(!flatDepth||s.file.atlasGroup!=='test::cluster::unmapped')),productStats=[...stats.values()].filter(s=>s.file.side!=='test');
     const selected=state.file,focused=selected?activeRefs.filter(e=>e.source.toLowerCase()===selected||e.target.toLowerCase()===selected):[];
     const relevant=new Set(focused.flatMap(e=>[e.source.toLowerCase(),e.target.toLowerCase()]));
     const groups=new Map();
@@ -517,16 +501,22 @@
     }
     // Anchor island references to the currently visible ground footprints.
     for(const g of atlas.groups){
+      if(flatDepth&&g.name==='test::cluster::unmapped')continue;
       const visible=g.files.filter(f=>stats.has(f.path.toLowerCase()));if(!visible.length)continue;
       const coastline=hull(visible.flatMap(f=>{const p=position(f.path);return hex(p.x,p.y,layout?p.maxR+8:21).map(a=>project(...a));}));
       islandFootprints.set(g.name,{coastline,center:mean(coastline)});
-      const islandAction=flatDepth?' data-depth-island="'+E(g.name)+'" class="depth-island" role="button" tabindex="0" aria-label="'+E(g.label)+' 执行深度"':'';
-      const pickedIsland=flatDepth&&state.depthSelection?.kind==='island'&&state.depthSelection.key===g.name;
-      ground+='<polygon'+islandAction+' points="'+pts(coastline)+'" fill="'+(g.side==='test'?'#e1efe8':'#e6f0e5')+'" stroke="none" stroke-linejoin="round" stroke-width="0"/>';
+      const meta=layout?.islandMeta?.get(g.name);
+      const isSat=Boolean(meta?.satellite),isUnmapped=Boolean(meta?.unmappedCluster);
+      const islandCls='depth-island'+(isSat?' is-satellite':'')+(isUnmapped?' is-unmapped-island':'');
+      const islandAction=flatDepth?' data-depth-island="'+E(g.name)+'" class="'+islandCls+'" role="button" tabindex="0" aria-label="'+E(g.label)+' 执行深度"':'';
+      const islandFill=isSat?(g.side==='test'?'#e7f0ec':'#ebf2ea'):(g.side==='test'?'#e1efe8':'#e6f0e5');
+      const islandStroke=isUnmapped?'#9ab0a5':'none';
+      const islandDash=isUnmapped?' stroke-dasharray="3 3" stroke-width="1"':' stroke-width="0"';
+      ground+='<polygon'+islandAction+' points="'+pts(coastline)+'" fill="'+islandFill+'" stroke="'+islandStroke+'" stroke-linejoin="round"'+islandDash+'/>';
       const region=layout?.regions.get(g.name);
       const p=[region?.x??g.x,Math.max(...coastline.map(point=>point[1]))+(layout?12:17)];
       const label=region?.label??(g.label.length>20?'…/'+g.label.split('/').at(-1).slice(-17):g.label);
-      islandLabels+='<text class="island-label"'+(flatDepth?' data-depth-island="'+E(g.name)+'"':'')+' text-anchor="middle" x="'+p[0]+'" y="'+p[1]+'"><title>'+E(g.label)+'</title>'+E(label)+'<tspan class="island-count"> '+visible.length+'</tspan></text>';
+      islandLabels+='<text class="island-label'+(isSat?' is-satellite':'')+'"'+(flatDepth?' data-depth-island="'+E(g.name)+'"':'')+' text-anchor="middle" x="'+p[0]+'" y="'+p[1]+'"><title>'+E(g.label)+'</title>'+E(label)+'<tspan class="island-count"> '+visible.length+'</tspan></text>';
     }
     const islandLinks=[...groups.values()];
     if(show&&!instances)islandLinks.forEach((link,i)=>{
@@ -569,9 +559,10 @@
         '<path d="'+d+'" fill="none" stroke="transparent" stroke-width="8"/></g>';
     }
     let coreIndex=0;
-    const cells=[...stats].sort((a,b)=>at(a[0])[1]-at(b[0])[1]);
+    const cells=[...stats].filter(([key,s])=>(!flatDepth||s.file.atlasGroup!=='test::cluster::unmapped')&&position(key)).sort((a,b)=>at(a[0])[1]-at(b[0])[1]);
     for(const [key,s] of cells){
-      const f=s.file,p=at(key),isTest=f.side==='test',level=s.depth.level;
+      const f=s.file;
+      const p=at(key),isTest=f.side==='test',level=s.depth.level;
       const height=heights.get(key);
       const world=position(key),top=project(world.x,world.y,height);
       const r=layout?world.maxR:10.3;
@@ -612,11 +603,12 @@
       if(flatDepth){
         const hasFailure=Boolean(s.failures?.some(n=>n>0));
         const isEdited=Boolean(edited);
-        const minR=Math.max(5,r*.42),ratio=s.count>0?Math.min(1,Math.max(0,s.count/Math.max(1,world.maxCount))):0;
-        const nodeR=s.count>0?minR+(r-minR)*ratio**.55:(isEdited?Math.max(6.2,r*.52):Math.max(4.4,r*.38));
+        const nodeR=s.count>0?r:(isEdited?Math.max(7.2,r):Math.max(5.4,r*0.86));
         const nodeFill=s.count>0?topFill:'#d7e3dc';
         const nodeStroke=hasFailure?'#c8372d':isEdited?'#d97706':'rgba(255,255,255,0.75)';
-        const nodeStrokeWidth=(hasFailure||isEdited)?2.3:1;
+        const nodeStrokeWidth=(hasFailure||isEdited)
+          ?+Math.max(1.05,Math.min(2.6,nodeR*0.145)).toFixed(2)
+          :+Math.max(0.55,Math.min(1.05,nodeR*0.06)).toFixed(2);
         svg+='<polygon class="file-cell file-slot'+(hasFailure?' is-fail-border':isEdited?' is-edited-border':'')+'" points="'+pts(hex(...top,nodeR))+'" fill="'+nodeFill+'" stroke="'+nodeStroke+'" stroke-width="'+nodeStrokeWidth+'"/>';
       }else svg+='<polygon class="file-cell" points="'+pts(hex(...top,r,flat))+'" fill="'+topFill+'" stroke="'+(usingWebGL?'transparent':stroke)+'" stroke-width="'+(selected===key?2.3:roles.length?1.7:.9)+'"/>';
       const pin=M.runById.get(state.pin);
@@ -635,6 +627,9 @@
     renderedSvg.dataset.structuralSignature=structuralSignature();
     host._mapRender={model:M,atlas,signature:structuralSignature(),layout,svg:renderedSvg};
     const pickedIslandKey=state.depthSelection?.kind==='island'?state.depthSelection.key:null;
+    const selectedFileGroup=state.file?stats.get(state.file)?.file.atlasGroup??null:null;
+    const relevantGroups=new Set([...relevant].map(k=>stats.get(k)?.file.atlasGroup).filter(Boolean));
+    if(selectedFileGroup)relevantGroups.add(selectedFileGroup);
     host.querySelectorAll('[data-file]').forEach(node=>{
       const key=node.dataset.file,group=stats.get(key)?.file.atlasGroup;
       const dimmed=Boolean(state.file)?(key!==state.file&&!relevant.has(key)):Boolean(pickedIslandKey)&&(group!==pickedIslandKey);
@@ -645,11 +640,19 @@
       node.setAttribute('aria-pressed',String(key===state.file));
     });
     host.querySelectorAll('[data-depth-island]').forEach(node=>{
-      const picked=pickedIslandKey&&node.dataset.depthIsland===pickedIslandKey;
-      const dimmed=Boolean(pickedIslandKey)&&!picked;
+      const id=node.dataset.depthIsland;
+      const picked=pickedIslandKey&&id===pickedIslandKey;
+      const dimmed=Boolean(pickedIslandKey)?!picked:Boolean(selectedFileGroup)&&!relevantGroups.has(id);
       node.classList.toggle('is-selected',Boolean(picked));
       node.classList.toggle('is-dimmed',dimmed);
       node.setAttribute('aria-pressed',String(Boolean(picked)));
+    });
+    host.querySelectorAll('[data-channel-from]').forEach(ch=>{
+      const {channelFrom,channelTo}=ch.dataset;
+      const dimmed=Boolean(pickedIslandKey)
+        ?(channelFrom!==pickedIslandKey&&channelTo!==pickedIslandKey)
+        :Boolean(selectedFileGroup)&&!(channelFrom===selectedFileGroup||channelTo===selectedFileGroup);
+      ch.classList.toggle('is-dimmed',dimmed);
     });
     const scene=raised?Map3D.scene(meshFaces):null;
     if(usingWebGL){host.append(renderer.canvas);renderer.set(scene,fit);}
