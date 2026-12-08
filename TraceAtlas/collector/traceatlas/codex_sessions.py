@@ -15,6 +15,8 @@ import sqlite3
 from .codex_client import CLAIM, extract_claims, scrub
 from .files import allowed, scan
 from .store import encode, publish, utcnow
+from .verification import _local_path, command_checks
+from .orchestration import literal_calls, result_envelopes, waiting_cell
 
 BOILERPLATE_RE = re.compile(
     r"<(environment_context|permissions instructions|recommended_plugins|user_instructions|AGENTS\.md)>[\s\S]*?</\1>",
@@ -43,7 +45,7 @@ def default_codex_home() -> Path:
 
 
 def _strip_win_prefix(raw: str) -> str:
-    text = raw.strip()
+    text = _local_path(raw.strip())
     if text.startswith("\\\\?\\UNC\\"):
         return "\\\\" + text[8:]
     if text.startswith("\\\\?\\"):
@@ -226,7 +228,7 @@ def discover_codex_sidebar_projects(codex_home: Path | None = None) -> list[dict
     if not state_db.is_file():
         return []
     try:
-        conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+        conn = sqlite3.connect(state_db.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             rows = conn.execute(
                 "SELECT projects.name, project_roots.path FROM projects "
@@ -269,7 +271,7 @@ def discover_codex_workspaces(codex_home: Path | None = None) -> list[dict]:
     state_db = home / "state_5.sqlite"
     if state_db.is_file():
         try:
-            conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+            conn = sqlite3.connect(state_db.resolve().as_uri() + "?mode=ro", uri=True)
             for row in conn.execute("SELECT id, cwd, title, created_at, updated_at FROM threads"):
                 tid, raw_cwd, raw_title, c_at, u_at = row
                 if not tid or not raw_cwd or tid in seen_sessions:
@@ -337,7 +339,7 @@ def detect_cloud_tpp_hint(codex_home: Path | None = None) -> dict | None:
     if not catalog_db.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{catalog_db}?mode=ro", uri=True)
+        conn = sqlite3.connect(catalog_db.resolve().as_uri() + "?mode=ro", uri=True)
         row = conn.execute(
             "SELECT thread_id, display_title, source_updated_at, conversation_origin "
             "FROM local_thread_catalog "
@@ -501,7 +503,11 @@ def _command_string(cmd) -> str:
         ):
             return str(cmd[2])
         return " ".join(str(x) for x in cmd)
-    return str(cmd or "")
+    text = str(cmd or "")
+    # Desktop CommandExecution may store a rendered shell launcher rather than
+    # argv. Strip only an anchored known launcher, not arbitrary command text.
+    shell = re.match(r'^(?:"[^"\n]*(?:pwsh|powershell)(?:\.exe)?"|[^\n]*?(?:pwsh|powershell)(?:\.exe)?)\s+(?:(?:-NoProfile|-NonInteractive|-NoLogo)\s+)*-Command\s+([\s\S]+)$', text, re.I)
+    return shell[1] if shell else text
 
 
 class _SessionSyncCursor:
@@ -557,8 +563,8 @@ def _sync_sqlite_threads(store, home: Path, existing_ids: set[str], synced_sessi
 
     ingested = 0
     try:
-        s_conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
-        h_conn = sqlite3.connect(f"file:{hist_db}?mode=ro", uri=True)
+        s_conn = sqlite3.connect(state_db.resolve().as_uri() + "?mode=ro", uri=True)
+        h_conn = sqlite3.connect(hist_db.resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
         return 0
 
@@ -632,7 +638,7 @@ def _sync_sqlite_threads(store, home: Path, existing_ids: set[str], synced_sessi
                     elif ilow == "filechange":
                         changes = _extract_file_change_items(item.get("changes"), store.project, store, item.get("cwd") or turn_cwd)
                         if changes:
-                            turn_touched = turn_touched or container_session
+                            turn_touched = True
                             staged.append(("codex.patch_observed", f"p:{item_id}", it_ts, {"call_id": item_id, "changes": changes}, {"tool_call_id": item_id}))
                     elif ilow == "commandexecution":
                         cmd_str = _command_string(item.get("command"))
@@ -650,7 +656,7 @@ def _sync_sqlite_threads(store, home: Path, existing_ids: set[str], synced_sessi
                             {"tool_type": "commandExecution", "command": scrub(cmd_str)[:16384], "cwd": call_cwd or str(store.project), "output": scrub(out_str)[:65536], "exit_code": code, "started_at": _iso_from_epoch(c_ms) or it_ts},
                             {"tool_call_id": item_id},
                         ))
-                        if PYTEST_CMD_RE.search(cmd_str):
+                        if any(c['runner']=='pytest' for c in command_checks(cmd_str, out_str, code, cwd=call_cwd, project=store.project)):
                             parsed = parse_pytest_output(out_str)
                             if parsed["outcomes"] or parsed["node_outcomes"]:
                                 rid = f"srun_{hashlib.sha256(f'{tid_session}:{item_id}'.encode()).hexdigest()[:24]}"
@@ -811,7 +817,7 @@ def _pending_session_files(store, home):
         except OSError:
             continue
         entry=saved.get(str(path.resolve()), {})
-        offset=int((entry.get("cursor") or {}).get("offset", 0)) if entry.get("schema_v")==5 else 0
+        offset=int((entry.get("cursor") or {}).get("offset", 0)) if entry.get("schema_v")==5 and entry.get("parser_version")==6 else 0
         pending.append((path, size-offset if 0<=offset<=size else size))
     return pending
 
@@ -862,10 +868,10 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
             synced_session_ids.add(meta["session_id"])
 
         # Replay older cursors whose context cwd alone could mark a turn as matched.
-        if st_entry and st_entry.get("size") == fstat.st_size and st_entry.get("mtime_ns") == fstat.st_mtime_ns and st_entry.get("schema_v") == 5:
+        if st_entry and st_entry.get("size") == fstat.st_size and st_entry.get("mtime_ns") == fstat.st_mtime_ns and st_entry.get("schema_v") == 5 and st_entry.get("parser_version") == 6:
             continue
 
-        prior_cursor = st_entry.get("cursor") if st_entry and st_entry.get("schema_v") == 5 else None
+        prior_cursor = st_entry.get("cursor") if st_entry and st_entry.get("schema_v") == 5 and st_entry.get("parser_version") == 6 else None
         if prior_cursor and fstat.st_size < prior_cursor.get("offset", 0):
             prior_cursor = None
 
@@ -1036,8 +1042,7 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                 changes = parse_apply_patch(patch_str, store.project, call_cwd or self.turn_cwd)
                 valid_changes = [c for c in changes if allowed(store, c["path"])]
                 if valid_changes:
-                    if _is_within_project(store.project, Path(self.cwd)):
-                        mark_turn_matched(tid)
+                    mark_turn_matched(tid)
                     stage_or_emit(
                         "codex.patch_observed",
                         f"patch:{call_id}",
@@ -1080,7 +1085,7 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                     },
                     tool_call_id=call_id,
                 )
-                if PYTEST_CMD_RE.search(cmd_str):
+                if any(c['runner']=='pytest' for c in command_checks(cmd_str, out_str, exit_code, cwd=eff_cwd, project=store.project)):
                     parsed = parse_pytest_output(out_str)
                     if parsed["outcomes"] or parsed["node_outcomes"]:
                         run_id = f"crun_{hashlib.sha256(f'{self.session_id}:{call_id}'.encode()).hexdigest()[:24]}"
@@ -1103,6 +1108,31 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                             run_id=run_id,
                             tool_call_id=call_id,
                         )
+
+            def handle_orchestrated(meta, raw_output):
+                receipts = meta.get("receipts", []) + result_envelopes(raw_output)
+                calls = meta.get("calls", [])
+                cell = waiting_cell(raw_output)
+                if cell and len(receipts) < len(calls):
+                    self.pending_calls["cell:" + cell] = {**meta, "receipts": receipts}
+                    return
+                if len(receipts) != len(calls):
+                    # Preserve a visible gap rather than guessing which child's
+                    # output belongs to a command in a concurrent script.
+                    return
+                for index, (call, result) in enumerate(zip(calls, receipts)):
+                    child = call
+                    if call["method"] == "write_stdin":
+                        child = self.pending_calls.pop("process:" + str(call["session_id"]), None)
+                        if not child:
+                            continue
+                    else:
+                        child = {**call, "child_id": meta["call_id"] + ":child:" + str(index), "ts": meta.get("ts"), "tid": meta.get("tid") or self.current_turn}
+                    if result.get("session_id") is not None and result.get("exit_code") is None:
+                        self.pending_calls["process:" + str(result["session_id"])] = {**child, "output": child.get("output", "") + result["output"]}
+                        continue
+                    handle_command_result(child["child_id"], child["cmd"], child.get("workdir") or child.get("cwd"),
+                                          child.get("output", "") + result["output"], result.get("exit_code"), child.get("ts"), child.get("tid"))
 
             # Dispatch across Codex 0.4x - 0.173+ JSONL formats
             if rtype == "turn_context":
@@ -1155,8 +1185,7 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                         tid = ensure_turn(ev_tid)
                         changes = _extract_file_change_items(item.get("changes"), store.project, store, item.get("cwd") or self.turn_cwd)
                         if changes:
-                            if _is_within_project(store.project, Path(self.cwd)):
-                                mark_turn_matched(tid)
+                            mark_turn_matched(tid)
                             stage_or_emit("codex.patch_observed", f"fc:{iid}", ts, tid, {"call_id": iid, "changes": changes}, tool_call_id=iid)
             elif rtype == "response_item":
                 sub = payload.get("type")
@@ -1179,7 +1208,13 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                         args = {"raw": str(raw_args)}
                     if not isinstance(args, dict):
                         args = {}
-                    if fname == "apply_patch":
+                    if fname == "exec":
+                        self.pending_calls[cid] = {"kind": "orchestrated", "calls": literal_calls(raw_args), "call_id": cid, "ts": ts, "tid": ri_tid or self.current_turn}
+                    elif fname == "wait":
+                        script = self.pending_calls.pop("cell:" + str(args.get("cell_id", "")), None)
+                        if script:
+                            self.pending_calls[cid] = script
+                    elif fname == "apply_patch":
                         patch_body = str(args.get("patch") or args.get("input") or raw_args)
                         self.pending_calls[cid] = {"kind": "patch", "patch": patch_body, "cwd": args.get("workdir") or args.get("cwd"), "ts": ts, "tid": ri_tid}
                     else:
@@ -1192,7 +1227,17 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                     cid = payload.get("call_id") or f"ctc_{self.line_no}"
                     fname = payload.get("name") or ""
                     inp = payload.get("input")
-                    if fname == "apply_patch" or (isinstance(inp, str) and "*** Begin Patch" in inp):
+                    if fname == "exec" and isinstance(inp, str):
+                        self.pending_calls[cid] = {"kind": "orchestrated", "calls": literal_calls(inp), "call_id": cid, "ts": ts, "tid": ri_tid or self.current_turn}
+                    elif fname == "wait":
+                        try:
+                            wait_args = inp if isinstance(inp, dict) else json.loads(inp or "{}")
+                        except ValueError:
+                            wait_args = {}
+                        script = self.pending_calls.pop("cell:" + str(wait_args.get("cell_id", "")), None)
+                        if script:
+                            self.pending_calls[cid] = script
+                    elif fname == "apply_patch" or (isinstance(inp, str) and "*** Begin Patch" in inp):
                         self.pending_calls[cid] = {"kind": "patch", "patch": str(inp or ""), "cwd": None, "ts": ts, "tid": ri_tid}
                     elif fname in ("exec_command", "shell", "bash"):
                         parsed_in = {}
@@ -1212,7 +1257,9 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                     out_txt, exit_code = _unwrap_tool_output(payload.get("output"))
                     if call_meta:
                         use_tid = ri_tid or call_meta.get("tid")
-                        if call_meta["kind"] == "patch":
+                        if call_meta["kind"] == "orchestrated":
+                            handle_orchestrated(call_meta, out_txt)
+                        elif call_meta["kind"] == "patch":
                             if exit_code in (None, 0) and "failed" not in out_txt.lower()[:80]:
                                 handle_patch(cid, call_meta["patch"], call_meta.get("cwd"), use_tid)
                         elif call_meta["kind"] == "cmd":
@@ -1236,8 +1283,7 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
                     tid = ensure_turn()
                     changes = _extract_file_change_items(item.get("changes"), store.project, store, item.get("cwd") or self.turn_cwd)
                     if changes:
-                        if _is_within_project(store.project, Path(self.cwd)):
-                            mark_turn_matched(tid)
+                        mark_turn_matched(tid)
                         stage_or_emit("codex.patch_observed", f"fc:{iid}", ts, tid, {"call_id": iid, "changes": changes}, tool_call_id=iid)
 
         done_bytes+=len(chunk)
@@ -1245,6 +1291,7 @@ def sync_workspace_sessions(store, codex_home: Path | None = None, *,
             on_progress(min(done_bytes,total_bytes),total_bytes)
         file_states[path_key] = {
             "schema_v": 5,
+            "parser_version": 6,
             "match": session_matches_root or bool(matched_turns),
             "size": fstat.st_size,
             "mtime_ns": fstat.st_mtime_ns,

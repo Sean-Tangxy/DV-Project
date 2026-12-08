@@ -68,7 +68,7 @@ def test_strict_project_ownership_ignores_path_text(tmp_path, backend):
         folder.mkdir(exist_ok=True)
     home = tmp_path / ".codex"
     (home / "sessions").mkdir(parents=True)
-    # Neither a prompt, shell command string, nor a FileChange path establishes ownership.
+    # Prose/path mentions do not establish ownership; an actual FileChange does.
     cases = [
         ("prompt", other, None, f"Please inspect {project}"),
         ("command_text", other, str(other), "Unrelated"),
@@ -88,10 +88,10 @@ def test_strict_project_ownership_ignores_path_text(tmp_path, backend):
     for sid, cwd, command_cwd, prompt in cases:
         items = [
             {"type": "UserMessage", "id": "u", "text": prompt},
-            {"type": "FileChange", "id": "f", "changes": {
+            *([{"type": "FileChange", "id": "f", "changes": {
                 str(project / "inside.py"): {"type": "update", "diff": "+x = 1"},
                 str(other / "outside.py"): {"type": "update", "diff": "+x = 2"},
-            }},
+            }}] if sid in {"patch_only", "command_cwd", "root_session"} else []),
         ]
         if command_cwd:
             items.append({"type": "CommandExecution", "id": "c", "cwd": command_cwd,
@@ -117,9 +117,9 @@ def test_strict_project_ownership_ignores_path_text(tmp_path, backend):
     sync_workspace_sessions(store, home)
     events = store.events()
     captured = [e for e in events if e["source"].startswith("codex_")]
-    assert {e["session_id"] for e in captured} == {"command_cwd", "root_session"}
+    assert {e["session_id"] for e in captured} == {"patch_only", "command_cwd", "root_session"}
     patches = [e for e in captured if e["event_type"] == "codex.patch_observed"]
-    assert len(patches) == 2
+    assert len(patches) == 3
     assert all([ch["path"] for ch in e["payload"]["changes"]] == ["inside.py"] for e in patches)
     assert sync_workspace_sessions(store, home)["ingested"] == 0
 
@@ -849,7 +849,10 @@ def test_subdir_recovers_ast_targets_and_references(subdir_target_workspace, use
     store = subdir_target_workspace
     full = build_group3_bundle(store)
     original = deepcopy(full)
-    assert all(not row[2] for row in full["pytestDepth"]["catalog"] if "test_peer" not in row[0])
+    # Parent views now resolve enclosing Python roots as well as sliced views.
+    full_catalog = {row[0]: row for row in full["pytestDepth"]["catalog"]}
+    assert full_catalog["test/tests/test_combat.py::test_strike[observed-id]"][2]["test/combat.py"][1] == "play_strike"
+    assert not full_catalog["test/tests/test_dynamic.py::test_dynamic"][2]
     if use_store:
         # Prefer captured heads to later unobserved edits on disk.
         (store.project / "test/tests/test_combat.py").write_text("# unobserved\n", encoding="utf-8")
@@ -911,7 +914,10 @@ def test_subdir_merges_firsthand_coverage_read_only(subdir_target_workspace, liv
     assert catalog["tests/test_combat.py::test_strike[observed-id]"][2] == {"combat.py": [5, "alternate"]}
     edge = next(r for r in view["dataset"]["references"] if r["source"] == "tests/test_dynamic.py")
     assert edge["target"] == "combat.py" and edge["evidence"][0]["type"] == "dynamic_coverage"
-    assert all(not r[2] for r in full["pytestDepth"]["catalog"] if "test_peer" not in r[0])
+    # Reading a child store must not mutate the parent bundle's static mappings.
+    parent_catalog = {row[0]: row for row in full["pytestDepth"]["catalog"]}
+    assert not parent_catalog["test/tests/test_dynamic.py::test_dynamic"][2]
+    assert parent_catalog["test/tests/test_combat.py::test_strike[observed-id]"][2]["test/combat.py"][1] == "play_strike"
 
 
 def test_subdir_corrupt_child_store_keeps_ast_mappings(subdir_target_workspace):

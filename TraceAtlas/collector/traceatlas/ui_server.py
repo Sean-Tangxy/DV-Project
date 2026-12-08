@@ -20,10 +20,11 @@ from .files import is_path_redirect, settings
 from .history_import import import_desktop_chat
 from .monitor import alive, start, stop
 from .store import Store, encode, publish
+from .ai_relay import Relay
 
 STATE_DIR_NAME = ".traceatlas"
 BUNDLE_CACHE_VERSION = 1
-BUNDLE_SCHEMA_V = 1
+BUNDLE_SCHEMA_V = 3
 TOKEN_PLACEHOLDER = "__TRACEATLAS_WORKSPACE_TOKEN__"
 
 
@@ -213,7 +214,7 @@ class WorkspaceHub:
             cls._ensure_venv_pytest_plugin(store.project / vname)
         if not alive(store):
             try:
-                start(store, interval=0.5, wait_ready=False)
+                start(store, interval=1.5, wait_ready=False)
             except Exception:
                 pass
 
@@ -276,7 +277,8 @@ class WorkspaceHub:
             try:
                 result.update(sync_workspace_sessions(store,self.codex_home,
                     on_progress=lambda d,t:report("codex",d,t),
-                    on_scan_progress=lambda d,t:report("scan",d,t)))
+                    on_scan_progress=lambda d,t:report("scan",d,t),
+                    scan_files=not alive(store)))
             except Exception as error:
                 with self.lock:
                     self.sync_states[wid]["error"]=str(error)
@@ -393,6 +395,7 @@ def serve_ui(
     if not index_file.is_file():
         raise FileNotFoundError(f"Missing index.html in {frontend}")
     token = secrets.token_urlsafe(32)
+    relay = Relay()
     WorkspaceHub._ensure_venv_pytest_plugin(Path(__file__).resolve().parent.parent / ".venv")
     hub = WorkspaceHub(catalog_path, codex_home=codex_home)
     if initial_project:
@@ -403,17 +406,21 @@ def serve_ui(
             pass
 
         def _send(self, body: bytes, *, content_type="application/json; charset=utf-8", code=200, cache="no-store", compressed=False):
-            self.send_response(code)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            if compressed:
-                self.send_header("Content-Encoding", "gzip")
-            if content_type.startswith("application/json"):
-                self.send_header("Vary", "Accept-Encoding")
-            self.send_header("Cache-Control", cache)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                if compressed:
+                    self.send_header("Content-Encoding", "gzip")
+                if content_type.startswith("application/json"):
+                    self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Cache-Control", cache)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+            except ConnectionError:
+                # A closed browser tab or cancelled request cannot receive another reply.
+                self.close_connection = True
 
         def _json(self, value, code=200):
             data=json.dumps(value,ensure_ascii=False,separators=(",", ":")).encode("utf-8")
@@ -473,7 +480,9 @@ def serve_ui(
                 self._json({"error": "Unauthorized"}, 403)
                 return
             try:
-                if route_path == "/api/workspaces":
+                if route_path == "/api/ai/config":
+                    self._json(relay.public())
+                elif route_path == "/api/workspaces":
                     self._json({"workspaces": hub.list_workspaces()})
                 elif route_path == "/api/folders":
                     self._json(_list_folders(params.get("path", [None])[0]))
@@ -515,17 +524,19 @@ def serve_ui(
                             built=hub.bundle(wid,subdir=subdir,nosync=warm,on_progress=progress)
                             progress("build",1,1)
                             send_event("ready",{"percent":85,"asOfSequence":built["as_of_sequence"],"syncing":built["syncing"]})
-                        except (BrokenPipeError,ConnectionResetError):
+                        except ConnectionError:
                             pass
                         except (OSError,ValueError) as error:
                             try:
                                 send_event("error",{"error":str(error)})
-                            except (BrokenPipeError,ConnectionResetError):
+                            except ConnectionError:
                                 pass
                         return
                     self._json(hub.bundle(wid,subdir=subdir,nosync=params.get("nosync",[""])[0]=="1"))
                 else:
                     self._json({"error": "Unknown endpoint"}, 404)
+            except ConnectionError:
+                self.close_connection = True
             except KeyError:
                 self._json({"error": "未找到指定的工作区。"}, 404)
             except (ValueError, OSError) as err:
@@ -543,12 +554,18 @@ def serve_ui(
             params = parse_qs(parsed.query)
             try:
                 is_import = route_path == "/api/import-chat"
-                max_len = 16 * 1024 * 1024 if is_import else 65536
+                max_len = 16 * 1024 * 1024 if is_import else 256 * 1024 if route_path == "/api/ai/chat" else 65536
                 length = int(self.headers.get("Content-Length", "0"))
                 if not (0 < length <= max_len) or self.headers.get_content_type() != "application/json":
                     raise ValueError("Invalid JSON request")
                 body = json.loads(self.rfile.read(length))
-                if route_path == "/api/workspaces":
+                if route_path == "/api/ai/config":
+                    self._json(relay.configure(body))
+                elif route_path == "/api/ai/models":
+                    self._json({"models": relay.models()})
+                elif route_path == "/api/ai/chat":
+                    self._json(relay.analyze(body))
+                elif route_path == "/api/workspaces":
                     connected = hub.connect(str(body.get("path") or ""))
                     self._json(connected, 201)
                 elif is_import:
@@ -559,6 +576,8 @@ def serve_ui(
                     self._json(hub.import_chat(str(wid), doc))
                 else:
                     self._json({"error": "Unknown endpoint"}, 404)
+            except ConnectionError:
+                self.close_connection = True
             except (ValueError, OSError) as err:
                 self._json({"error": str(err)}, 400)
 

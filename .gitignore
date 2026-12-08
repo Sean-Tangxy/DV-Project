@@ -16,3 +16,6 @@ dist/
 # Local AI assistant scratch dirs
 .workbuddy/
 .workbuddy-ai/
+
+# Local TraceAtlas runtime and browser test artifacts
+/TraceAtlas/runtime/

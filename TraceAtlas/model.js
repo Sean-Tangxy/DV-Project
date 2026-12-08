@@ -35,6 +35,24 @@
   const pathInfo = (files, role) => files.map(path => ({path, role}));
   const fmt = value => typeof value === 'string' ? value : JSON.stringify(value);
 
+  function literalCommands(command){
+    const tokens=command.match(/"(?:[^"`]|`.)*"|'[^']*'|[^\s;&|]+|[;&|\n]+/g)??[],rows=[];
+    let row=[];
+    for(const token of tokens){if(/^[;&|\n]+$/.test(token)){if(row.length)rows.push(row);row=[];}else row.push(token.replace(/^(['"])([\s\S]*)\1$/,'$2'));}
+    if(row.length)rows.push(row);
+    return rows;
+  }
+  function runnerCommand(command){
+    return literalCommands(command).some(args=>{
+      const exe=(args[0]??'').replace(/\\/g,'/').split('/').at(-1).toLowerCase();
+      if(/^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$|^py(?:\.exe)?$/.test(exe))return args.includes('-m')&&args[args.indexOf('-m')+1]==='pytest';
+      if(/^(?:pytest|pytest.exe)$/.test(exe))return true;
+      if(/^(?:npm|npm.cmd|dotnet|dotnet.exe)$/.test(exe))return args[1]==='test';
+      if(/^(?:npx|npx.cmd)$/.test(exe))return ['vitest','jest'].includes(args[1]);
+      return /^(?:node|node.exe)$/.test(exe)&&args.includes('--test')||exe==='unity.exe'&&args.includes('-runTests');
+    });
+  }
+
   // Scan complete, top-level JSON envelopes before mixing them with shell output.
   function envelopes(log) {
     const out = [];
@@ -65,7 +83,7 @@
   }
 
   function parseEvent(e) {
-    if(Array.isArray(e.providedChecks))return e.providedChecks.map((r,i)=>({
+    if(e.checksParsed===true||Array.isArray(e.providedChecks)&&e.providedChecks.length)return (e.providedChecks??[]).map((r,i)=>({
       id:e.id+':'+i,event:e,items:[],env:'',version:null,testVersion:null,...r
     }));
     if (e.type !== 'commandExecution') return [];
@@ -155,8 +173,7 @@
       }
     }
 
-    if (/(?:^|[\s'";|&])(?:python(?:3|\.exe)?\s+-m\s+pytest|pytest|dotnet\s+test|npm\s+test|npx\s+(?:vitest|jest)|node\s+--test)\b/i.test(flat) ||
-      /\bUnity\.exe\b[\s\S]*\s-runTests(?=\s|[,'"])/i.test(flat)) {
+    if (runnerCommand(cmd)) {
       const runner = flat.match(/\b(?:pytest|dotnet\s+test|npm\s+test|vitest|jest|node\s+--test|-runTests)\b/i)?.[0] ??
         (flat.includes('-runTests') ? 'Unity -runTests' : '测试运行器');
       const p = out.match(/^\s*(?:=+\s*)?(\d+)\s+passed\b[^\r\n]*$/im);

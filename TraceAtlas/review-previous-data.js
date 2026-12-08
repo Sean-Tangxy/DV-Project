@@ -6,31 +6,36 @@
   const result=t=>t==='failed'?'fail':t==='error'?'error':t==='command_or_output'?'pass':'unknown';
   function build(M,raw){
     const turns=new Map(M.events.filter(e=>e.id.endsWith(':turn')).map(e=>[e.id.slice(0,-5),e]));
-    const sessions=new Map(M.events.map(e=>[e.id.split(':')[0],e.session]));
+    const sessions=new Map(M.events.map(e=>[e.turn??e.id.split(':')[0],e.session]));
     const runs=[],claims=[],items=new Map();
     if(raw){
-      for(const [id,r] of Object.entries(raw.runs)){
+      for(const [id,r] of Object.entries(raw.runs??{})){
         if(!sessions.has(r[0]))continue;
         const entries=r[2].map(([index,tier,explicitResult])=>{
-          const c=raw.catalog[index],identity=c[0],file=identity.split('::')[0],key=identity+'|'+(c[3]??'');
-          const item={key,identity,file,level:Number.isInteger(c[1])?c[1]:null,targets:c[2]??{},version:c[3]??null,tier,basis:tierIndex(tier),result:explicitResult??result(tier),index};
+          const c=raw.catalog[index],identity=c[0],file=c[4]?.file??identity.split('::')[0],key=identity+'|'+(c[3]??'');
+          const item={...c[4],key,identity,file,unit:c[4]?.unit??r[7]?.unit??'instance',level:Number.isInteger(c[1])?c[1]:null,targets:c[2]??{},version:c[3]??null,tier,basis:tierIndex(tier),result:explicitResult??result(tier),index};
           items.set(key,item);return item;
         });
-        runs.push({id,turn:r[0],session:sessions.get(r[0]),start:r[1],at:r[4]??r[1],time:Date.parse(r[4]??r[1]),missing:r[3]??0,reported:r[5],items:entries,unit:'instance',event:r[6]??null});
+        runs.push({...r[7],id,turn:r[0],session:sessions.get(r[0]),start:r[1],at:r[4]??r[1],time:Date.parse(r[4]??r[1]),missing:r[3]??0,reported:r[5],items:entries,unit:r[7]?.unit??'instance',event:r[6]??null});
       }
       const known=new Set(runs.map(r=>r.id));
-      raw.claims.forEach((c,i)=>{
+      (raw.claims??[]).forEach((c,i)=>{
         if(!sessions.has(c.turn_id))return;
         const same=(c.matching_same_turn_runs??[]).filter(id=>known.has(id));
         const prior=(c.nearby_prior_run_candidates??[]).filter(id=>known.has(id));
         claims.push({...c,id:i,time:Date.parse(c.at),session:sessions.get(c.turn_id),candidates:same.length?same:prior,relation:same.length?'同轮候选':'较早运行候选'});
       });
-    }else{
+    }
+    // Rich framework results and ordinary checks coexist. An empty object is
+    // not a declaration that every other command has already been parsed.
+    const represented=new Set(runs.map(r=>r.event).filter(Boolean));
+    {
       for(const check of M.checks){
+        if(represented.has(check.event.id))continue;
         const e=check.event,files=check.files.filter(f=>f.role==='target');
         const entries=(files.length?files:[{path:'未定位文件'}]).map(f=>{
           const file=M.files.get(f.path.toLowerCase()),identity=check.label+' · '+f.path;
-          const item={key:identity,identity,file:f.path,level:null,targets:{},version:null,tier:'command_or_output',basis:0,result:check.status,index:check.id};
+          const item={key:identity,identity,file:f.path,unit:'check',level:check.kind==='static'?0:null,targets:{},version:null,tier:'command_or_output',basis:0,result:check.status,index:check.id,target_basis:'command_target'};
           items.set(identity,item);return item;
         });
         runs.push({id:check.id,turn:e.id,session:e.session,start:e.time,at:e.time,time:Date.parse(e.time),missing:0,items:entries,unit:'check',event:e.id,check});
@@ -40,7 +45,8 @@
     const runById=new Map(runs.map(r=>[r.id,r]));
     claims.sort((a,b)=>a.time-b.time);
     const times=M.events.map(e=>Date.parse(e.time)).filter(Number.isFinite);
-    return {M,runs,claims,items,runById,turns,min:Math.min(...times),max:Math.max(...times),unit:raw?'instance':'check'};
+    const kinds=new Set(runs.map(r=>r.unit));
+    return {M,runs,claims,items,runById,turns,min:Math.min(...times),max:Math.max(...times),unit:raw?'instance':'check',mixed:kinds.size>1,units:kinds};
   }
   function inRange(r,view){return r.time>=view.range[0]&&r.time<=view.range[1]&&(view.session==='all'||r.session===view.session);}
   function scoped(data,view){return data.runs.filter(r=>inRange(r,view));}
@@ -74,11 +80,12 @@
     const add=(s,item)=>{const d=item.level??5;s.count++;s.histogram[d]++;s.sum+=item.level??0;if(['fail','error'].includes(item.result))s.failures[d]++;s.items.push(item);};
     const agg=aggregation??aggregate(data,view);
     for(const {item} of agg.filtered){
-      const src=ensure(item.file);if(!src)continue;add(src,item);
+      const src=item.file?ensure(item.file):null;if(src)add(src,item);
       for(const [path,reference] of Object.entries(item.targets)){
-        const dst=ensure(path);if(!dst)continue;add(dst,item);dst.sources.add(item.file.toLowerCase());src.targets.add(path.toLowerCase());
+        const dst=ensure(path);if(!dst)continue;add(dst,item);if(!src)continue;dst.sources.add(item.file.toLowerCase());src.targets.add(path.toLowerCase());
         const key=item.file+'→'+path;if(!links.has(key))links.set(key,{id:key,source:item.file,target:path,count:0,evidence:[]});
-        const link=links.get(key);link.count++;if(link.evidence.length<12)link.evidence.push({excerpt:item.identity+' · '+reference[1]+' L'+reference[0],tier:item.tier});
+        const relation=item.target_basis??(item.tier==='collector_observed'?'dynamic_coverage':'static_reference');
+        const link=links.get(key);link.count++;if(link.evidence.length<12)link.evidence.push({excerpt:(relation==='dynamic_coverage'?'动态覆盖':relation==='command_target'?'命令范围':'源码引用候选')+' · '+item.identity+' · '+reference[1]+' L'+reference[0]+(item.version_basis==='snapshot_candidate'?' · 当前快照，历史版本未确认':''),tier:item.tier,type:relation});
       }
     }
     return {stats,activeRefs:[...links.values()],ceiling:Math.max(1,...[...stats.values()].map(s=>s.sum)),round:!!view.runIds?.length,aggregate:agg};
@@ -87,6 +94,21 @@
     const A=new Set(a.items.map(i=>i.identity)),B=new Set(b.items.map(i=>i.identity));
     return {a:[...A].filter(i=>!B.has(i)),both:[...A].filter(i=>B.has(i)),b:[...B].filter(i=>!A.has(i))};
   }
-  root.ReviewData={build,scoped,inRange,matchesFile,matches,aggregate,mapStats,sets,tierNames};
+  function sourceStats(data,view,ctx){
+    const {M,eventIndex}=ctx,info=ctx.mapCutoffInfo(),sourceRefs=TestEvidence.refs(M,info,eventIndex,view.session).map(edge=>({...edge,evidence:edge.evidence.filter(ev=>ev.type!=='dynamic_coverage')})).filter(edge=>edge.evidence.length),
+      snapshot=TestEvidence.metrics({...M,mapScope:{...M.mapScope,references:sourceRefs}},info,eventIndex,view.session),rows=[];
+    for(const s of snapshot.stats.values())if(s.file.side==='test'){
+      const targets={};
+      for(const edge of snapshot.activeRefs)if(edge.source.toLowerCase()===s.file.path.toLowerCase()&&snapshot.stats.get(edge.target.toLowerCase())?.file.side==='product'){
+        const ev=edge.evidence[0];targets[edge.target]=[ev?.fragmentLine??1,ev?.symbol??'源码引用'];
+      }
+      if(!Object.keys(targets).length)continue;
+      s.histogram[s.depth.level??5]=s.count;s.sum=s.count*(s.depth.level??0);
+      const item={identity:s.file.path+'::源码引用',file:s.file.path,targets,level:s.depth.level,result:'unknown',tier:'source_inferred',target_basis:'static_reference',version_basis:'snapshot_candidate',unit:'source'};
+      rows.push({run:{id:'source:'+s.file.path,unit:'source',time:view.clock,items:[item]},item});
+    }
+    return {...snapshot,sourceOnly:true,aggregate:{rows,filtered:rows,selected:[],scope:[],missing:0,outside:0},ceiling:Math.max(1,...[...snapshot.stats.values()].map(s=>s.sum)),round:false};
+  }
+  root.ReviewData={build,scoped,inRange,matchesFile,matches,aggregate,mapStats,sourceStats,sets,tierNames};
 })(globalThis);
 

@@ -1,5 +1,7 @@
 # TraceAtlas 本地采集器
 
+在线与历史记录的通用测试／检查接入及限制，见 [通用验证证据接入](docs/verification-adapters.md)。
+
 本目录是由交付包提取的可维护源码。原始回放、报告和历史验收数据保留在仓库根目录的《TraceAtlas_采集器与验收证据.zip》中。
 
 ## Windows 原生安装与验证

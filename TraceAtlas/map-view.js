@@ -456,7 +456,7 @@
     const $=id=>document.getElementById(id),atlas=M.atlas,info=mapCutoffInfo();
     const mode=state.mapMode??'structure',raised=mode==='depth',flatDepth=mode==='depth-flat';
     const show=!flatDepth&&$('show-refs').checked;
-    const instances=root.PytestDepth?.update(ctx,(raised||flatDepth)&&M.data===root.STS2_DATA);
+    const instances=root.PytestDepth?.update(ctx);
     const snapshot=instances??TestEvidence.metrics(M,info,eventIndex,state.session),{activeRefs}=snapshot;
     const history=flatDepth&&terminalSkeleton(ctx);
     const stats=snapshot.stats;
@@ -464,7 +464,7 @@
     const host=$('file-map');
     if(flatDepth)state.flatAspect=mapAspect(host);
     const structuralSignature=()=>JSON.stringify([
-      ctx.mapSignature,mode,info.index,info.event?.time,state.session,state.run,state.pin,state.depthFilter,
+      ctx.mapSignature,mode,state.evidenceMode,info.index,info.event?.time,state.session,state.run,state.pin,state.depthFilter,
       state.mapBox,host.clientWidth,host.clientHeight,document.documentElement.dataset.theme,document.documentElement.className,document.body.className,
       $('show-refs').checked,$('show-types').checked,depthCeiling,
       atlas.groups.length,M.files.size,
@@ -563,7 +563,7 @@
     svg+=groundHits;
     if(show)for(const edge of instances&&!selected?activeRefs:focused){
       const d=arrowPath(topOf(edge.source),topOf(edge.target));
-      const title=E(edge.source+' → '+edge.target+(instances?' · '+edge.count+' 条实例关联':'')+'\n'+edge.evidence[0].excerpt);
+      const title=E(edge.source+' → '+edge.target+(instances?' · '+edge.count+(instances.sourceOnly?' 条源码关联':' 条执行条目关联'):'')+'\n'+edge.evidence[0].excerpt);
       arrows+='<g class="click map-file-link" tabindex="0" role="button" data-file-edge="'+E(edge.id)+'"><title>'+title+'</title>'+
         '<path class="map-link-stroke" d="'+d+'" fill="none" stroke="#5366ad" stroke-width="1.65" opacity="'+(instances&&!selected?.08:.86)+'" marker-end="url(#map-arrow)"/>'+
         '<path d="'+d+'" fill="none" stroke="transparent" stroke-width="8"/></g>';
@@ -583,7 +583,7 @@
       const stroke=selected===key?'#253563':flatDepth?'none':roles.includes('diagnostic')?'#c78d3e':roles.includes('target')?'#4d54b6':edited?'#8a83b7':'#fff';
       const opacity=!flatDepth&&selected&&selected!==key&&!relevant.has(key)?.36:1;
       const distribution=s.histogram.map((n,i)=>n?names[i]+' × '+n:'').filter(Boolean).join(' · ');
-      const title=f.path+(flatDepth?'\n'+(edit?(s.count>0?'已改·已测':'已改·未测')+' · +'+edit.added+' / -'+edit.removed+(edit.known===false?' · 行数未知':''):'未改·回归'):'')+'\n'+(instances?s.count+' 个 pytest 实例'+(flatDepth?'':' · 深度和 '+s.sum)+(distribution?'\n'+distribution:''):isTest?
+      const title=f.path+(flatDepth?'\n'+(edit?(s.count>0?'已改·已测':'已改·未测')+' · +'+edit.added+' / -'+edit.removed+(edit.known===false?' · 行数未知':''):'未改·回归'):'')+'\n'+(instances?s.count+(instances.sourceOnly?' 个关联文件（源码候选）':' 个 pytest 实例')+(flatDepth?'':' · 深度和 '+s.sum)+(distribution?'\n'+distribution:''):isTest?
         '测试文件；'+s.count+' 个直接关联项目文件\n'+(TestEvidence.labels[level]??'深度未知')+'\n'+s.depth.reason:
         '项目文件；'+s.count+' 个不同关联测试文件\n深度和 '+s.sum+' / '+depthCeiling+(distribution?'\n'+distribution:'\n无可见关联测试'));
       titles.set(key,title);
@@ -666,8 +666,8 @@
     const edgeClick=ids=>{stopMapPlayback();state.edge=ids;state.selected=null;state.file=null;render();};
     if(instances){
       const h=selectedStats?.histogram??testStats.reduce((bins,s)=>bins.map((n,i)=>n+s.histogram[i]),[0,0,0,0,0,0]);
-      $('map-profile').innerHTML='<div class="profile-label">'+E(selectedStats?.file.path??'pytest 实例深度分布')+'<strong>'+h.reduce((a,b)=>a+b,0)+' 个实例</strong></div><div class="depth-strip">'+h.map((n,i)=>n?'<span style="flex:'+n+';background:'+colors[i]+'" title="'+names[i]+' × '+n+'">'+n+'</span>':'').join('')+'</div>';
-      $('map-caption').textContent=testStats.length+' 测试文件 · '+productStats.length+' 项目文件 · '+activeRefs.reduce((n,e)=>n+e.count,0)+' 条实例关联';
+      $('map-profile').innerHTML='<div class="profile-label">'+E(selectedStats?.file.path??(instances.sourceOnly?'源码关联层级分布':'验证条目深度分布'))+'<strong>'+h.reduce((a,b)=>a+b,0)+' 个实例</strong></div><div class="depth-strip">'+h.map((n,i)=>n?'<span style="flex:'+n+';background:'+colors[i]+'" title="'+names[i]+' × '+n+'">'+n+'</span>':'').join('')+'</div>';
+      $('map-caption').textContent=testStats.length+' 测试文件 · '+productStats.length+' 项目文件 · '+activeRefs.reduce((n,e)=>n+e.count,0)+(instances.sourceOnly?' 条源码关联':' 条执行条目关联');
     }
     $('file-map').querySelectorAll('[data-file]').forEach(el=>el.onclick=e=>{if(state.dragged)return;e.stopPropagation();selectFile(el.dataset.file);});
     host.querySelectorAll('[data-island-link]').forEach(el=>el.onclick=()=>edgeClick(islandLinks[Number(el.dataset.islandLink)].edges.map(e=>e.id)));

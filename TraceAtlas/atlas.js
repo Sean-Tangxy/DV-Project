@@ -9,7 +9,7 @@
   }
   function extract(model){
     if(Array.isArray(model.data.references))return model.data.references.map(e=>({...e,
-      evidence:e.evidence.map(ev=>({...ev,at:model.data.revision?.at,revision:model.data.revision?.id,type:'snapshot'}))
+      evidence:e.evidence.map(ev=>({...ev,at:ev.at??model.data.revision?.at,revision:ev.revision??model.data.revision?.id,type:ev.type??'snapshot'}))
     }));
     const snippets=[],decls=new Map(),edges=new Map();
     const relative=p=>String(p??'').replace(/\\/g,'/').split('/'+model.data.project+'/').pop().replace(/^\.\//,'');

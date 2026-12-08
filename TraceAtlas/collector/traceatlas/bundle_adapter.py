@@ -18,8 +18,9 @@ import tempfile
 
 from .codex_sessions import parse_pytest_output
 from .depth import ENGINE_MODULES, classify, classify_test_ast
-from .files import decode, location, settings, symbols
+from .files import allowed, decode, generated_dirs, ignored_paths, location, settings, symbols
 from .pytest_static import analyze_test_file
+from .verification import command_checks, is_test_path
 
 TEST_PATH_RE = re.compile(
     r"(?:^|/)(?:tests?|__tests__)(?:/|$)|(?:^|[/_.-])(?:test|spec)[_.-]|[_.-](?:test|spec)\.[A-Za-z0-9]+$",
@@ -40,11 +41,7 @@ OUTCOME_TO_VIEW = {
 
 
 def is_test_file(path: str) -> bool:
-    norm = path.replace("\\", "/")
-    name = PurePosixPath(norm).name.lower()
-    if name == "conftest.py":
-        return True
-    return bool(TEST_PATH_RE.search(norm))
+    return is_test_path(path)
 
 
 ATLASIGNORE_FILENAMES = ("atlasignore", ".atlasignore")
@@ -740,6 +737,8 @@ def filter_bundle_by_subdir(bundle: dict, subdir: str | None, *, store=None) -> 
             if not under(test[0].split("::",1)[0]):
                 continue
             converted=[rebase(test[0]),test[1],pathmap(test[2]),*test[3:]]
+            if len(converted)>4 and isinstance(converted[4],dict) and converted[4].get("file"):
+                converted[4]={**converted[4],"file":rebase(converted[4]["file"]) if under(converted[4]["file"]) else ""}
         else:
             converted=record(test)
             if converted is None:
@@ -751,7 +750,9 @@ def filter_bundle_by_subdir(bundle: dict, subdir: str | None, *, store=None) -> 
     for rid,run in depth.get("runs",{}).items():
         if isinstance(run,list):
             entries=[[indexes[row[0]],*row[1:]] for row in run[2] if row[0] in indexes]
-            if not entries:
+            if not entries and not (run[6] if len(run)>6 else None):
+                continue
+            if not entries and not any(under(f.get("path", "")) for e in source.get("events", []) if e.get("id")==run[6] for f in e.get("files", [])):
                 continue
             counts=defaultdict(int)
             for row in entries:
@@ -833,6 +834,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     progress_total=max(1,len(raw_events)*3)
     as_of_sequence = raw_events[-1]["sequence"] if raw_events else 0
     cfg = settings(store)
+    cfg = {**cfg, "_generated_dirs": sorted(generated_dirs(store, cfg)), "_git_ignored": ignored_paths(store, cfg)}
     engine_modules = tuple(cfg.get("engine_modules") or ())
 
     # 1. Read blobs helper with local memoization
@@ -887,6 +889,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     version_blobs: dict[str, tuple[str, str | None]] = {}  # version_id -> (path, blob_hash)
     latest_files: dict[str, tuple[str | None, str | None, str | None]] = {}  # path -> (text, version_id, file_id)
     symbol_inventories: dict[str, list] = defaultdict(list)
+    excluded_paths = set()
 
     earliest_ts = (
         min((_iso_point(e) for e in raw_events), key=_epoch_ms)
@@ -902,6 +905,9 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
         ts = _iso_point(ev)
         if etype in ("file.observed", "file.modified") and p.get("update_head"):
             path = p["path"].replace("\\", "/")
+            if not allowed(store, path, cfg):
+                excluded_paths.add(path)
+                continue
             if path.endswith("/conftest.py") or path == "conftest.py":
                 pass
             vid = p.get("version_id")
@@ -961,6 +967,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     discovered_by_file: dict[str, list[dict]] = {}
     discovered_by_nodeid: dict[str, dict] = {}
     references_map: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    analysis_symbols = {}
 
     for progress_index,(path, (txt, vid, fid)) in enumerate(latest_files.items()):
         if on_progress and progress_index%25==0:
@@ -980,6 +987,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             test_version_id=vid or "head",
             engine_modules=engine_modules,
             conftest_text=conftest_text,
+            symbol_cache=analysis_symbols,
         )
         discovered_by_file[path] = items
         for item in items:
@@ -1309,7 +1317,10 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
                 "output": p.get("output") or "",
                 "exit_code": p.get("exit_code"),
                 "status": "completed",
-                "providedChecks": [],
+                "cwd": p.get("cwd") or str(store.project),
+                "tool_call_id": ev.get("tool_call_id") or p.get("call_id"),
+                "started_at": p.get("started_at"),
+                "ended_at": ts,
                 "files": [],
             })
 
@@ -1320,16 +1331,28 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     catalog: list[list] = []
     catalog_index: dict[tuple, int] = {}
 
-    def intern_catalog(nodeid: str, level: int | None, targets: dict, version_tag: str | None) -> int:
+    def observed_definition(nodeid, cwd=None):
+        from .verification import _relative
+        file, sep, identity = nodeid.partition("::")
+        rebased = _relative(file, cwd, store.project) if cwd else None
+        if rebased and sep:
+            candidate = rebased + "::" + identity
+            definition = discovered_by_nodeid.get(candidate) or discovered_by_nodeid.get(candidate.split("[", 1)[0])
+            if definition:
+                return definition
+        return discovered_by_nodeid.get(nodeid) or discovered_by_nodeid.get(nodeid.split("[", 1)[0])
+
+    def intern_catalog(nodeid: str, level: int | None, targets: dict, version_tag: str | None, metadata=None) -> int:
         frozen_targets = tuple(sorted((k, v[0], v[1]) for k, v in (targets or {}).items()))
-        key = (nodeid, level, frozen_targets, version_tag or "")
+        key = (nodeid, level, frozen_targets, version_tag or "", json.dumps(metadata, sort_keys=True))
         if key not in catalog_index:
             catalog_index[key] = len(catalog)
-            catalog.append([nodeid, level, targets or {}, version_tag])
+            catalog.append([nodeid, level, targets or {}, version_tag, metadata or {}])
         return catalog_index[key]
 
     runs_out: dict[str, list] = {}
     plugin_run_windows: list[tuple[float, float]] = []
+    plugin_sources = {}
 
     # 6a. Tier 1: Rich `pytest_plugin.py` runs (`run.started`)
     run_starts = [e for e in raw_events if e["event_type"] == "run.started" and e.get("run_id")]
@@ -1446,7 +1469,9 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
                 )
                 level = ast_cls["level"]
 
-            c_idx = intern_catalog(nodeid, level, targets, xp.get("test_version_id"))
+            c_idx = intern_catalog(nodeid, level, targets, xp.get("test_version_id"),
+                                   {"target_basis": "dynamic_coverage" if dyn_targets else "static_reference",
+                                    "version_basis": "captured" if xp.get("test_version_id") else "unknown"})
             entries.append([c_idx, "collector_observed", view_res])
 
         cmd_ev_id = f"{tid}:pgrun:{r_seq}"
@@ -1469,6 +1494,44 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             "files": [],
         })
         runs_out[rid] = [tid, start_ts, entries, 0, end_ts, dict(outcomes_counter), cmd_ev_id]
+        plugin_sources[rid] = r_ev
+
+    # Prefer exact call/run IDs. Autoloaders without call IDs may be associated
+    # only when one enclosing pytest invocation has matching observed results;
+    # keep that association explicitly marked as a candidate.
+    used_commands = set()
+    for rid, run in runs_out.items():
+        origin = plugin_sources[rid]
+        candidates = []
+        for event in view_events:
+            if event.get("type") != "commandExecution" or event["id"] == run[6] or event["id"] in used_commands:
+                continue
+            call = origin.get("tool_call_id")
+            exact = bool(call and event.get("tool_call_id") == call)
+            if not exact:
+                if origin.get("session_id") and event.get("session") != origin["session_id"]:
+                    continue
+                if not (_epoch_ms(event.get("started_at") or event["time"]) - 1000 <= _epoch_ms(run[1]) <= _epoch_ms(event.get("ended_at") or event["time"]) + 1000):
+                    continue
+                checks = command_checks(event.get("input", {}).get("command", ""), event.get("output", ""), event.get("exit_code"))
+                if len(checks) != 1 or checks[0]["runner"] != "pytest":
+                    continue
+                parsed = parse_pytest_output(event.get("output", ""))
+                if not parsed["outcomes"] or parsed["outcomes"] != run[5]:
+                    continue
+            candidates.append((event, exact))
+        exacts = [(e, x) for e, x in candidates if x]
+        candidates = exacts or candidates
+        if len(candidates) != 1:
+            continue
+        event, exact = candidates[0]
+        used_commands.add(event["id"])
+        synthetic_id = run[6]
+        run[0], run[6] = event["turn"], event["id"]
+        run.append({"runner": "pytest", "kind": "test", "unit": "instance", "source_event_id": event["id"],
+                    "association": "call_id" if exact else "output_and_interval_candidate"})
+        view_events[:] = [e for e in view_events if e["id"] != synthetic_id]
+        event["checksParsed"] = True
 
     # 6b. Tier 2 & Tier 3: Transcript / Desktop-import / `.pytest_cache` runs
     known_test_paths = {p for p, role in map_files.items() if role == "test"}
@@ -1482,8 +1545,10 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
         end_ts = p.get("ended_at") or eff_iso
         s_ms = _epoch_ms(start_ts)
         e_ms = _epoch_ms(end_ts)
-        # Deduplicate if Tier 1 plugin captured an overlapping run
-        if any(s_ms <= (pe_ms + 25_000.0) and e_ms >= (ps_ms - 25_000.0) for ps_ms, pe_ms in plugin_run_windows):
+        # A nearby timestamp alone never proves two sources describe one run.
+        call_id = ev.get("tool_call_id") or p.get("call_id")
+        linked_command = next((e["id"] for e in view_events if call_id and e.get("tool_call_id") == call_id), None)
+        if linked_command and linked_command in used_commands:
             continue
 
         ensure_turn_marker(tid, sid, start_ts)
@@ -1500,22 +1565,11 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             if not node_outcomes:
                 node_outcomes = reparsed["node_outcomes"]
 
-        scoped_files, expr_filter = _extract_pytest_target_paths(p.get("command") or "", known_test_paths)
-        candidate_defs = []
-        for tpath, defs in sorted(discovered_by_file.items()):
-            if scoped_files and tpath not in scoped_files:
-                continue
-            for d in defs:
-                if isinstance(expr_filter, set) and d["nodeid"] not in expr_filter and d["base_nodeid"] not in expr_filter:
-                    continue
-                if isinstance(expr_filter, str) and expr_filter not in d["nodeid"]:
-                    continue
-                candidate_defs.append(d)
-
         entries = []
         matched_nodeids = set()
         for n_id, raw_st in node_outcomes.items():
-            d = discovered_by_nodeid.get(n_id) or discovered_by_nodeid.get(n_id.split("[", 1)[0])
+            d = observed_definition(n_id, p.get("cwd"))
+            n_id = d["path"] + "::" + n_id.split("::", 1)[1] if d and "::" in n_id else n_id
             tpath = n_id.split("::", 1)[0]
             if tpath not in map_files:
                 map_files[tpath] = "test"
@@ -1523,32 +1577,18 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             level = d["level"] if d else None
             targets = d["targets"] if d else {}
             ver = d["version_id"] if d else None
-            c_idx = intern_catalog(n_id, level, targets, ver)
+            c_idx = intern_catalog(n_id, level, targets, ver, {"target_basis": "static_reference", "version_basis": "snapshot_candidate"})
             entries.append([c_idx, "command_or_output", OUTCOME_TO_VIEW.get(raw_st, "unknown")])
             matched_nodeids.add(n_id)
             if d:
                 matched_nodeids.add(d["nodeid"])
 
         total_reported = sum(v for k, v in outcomes.items() if k != "deselected")
-        remaining_defs = [d for d in candidate_defs if d["nodeid"] not in matched_nodeids]
-        unmatched_slots = max(0, total_reported - len(entries))
-        only_passes_left = (
-            outcomes.get("failed", 0) <= sum(1 for _, _, r in entries if r == "fail")
-            and outcomes.get("error", 0) <= sum(1 for _, _, r in entries if r == "error")
-        )
-
-        if unmatched_slots > 0 and remaining_defs:
-            exact_count_match = len(remaining_defs) == unmatched_slots
-            for d in remaining_defs[:unmatched_slots]:
-                tier = "command_or_output" if (exact_count_match and only_passes_left) else "source_inferred"
-                inferred_res = "pass" if only_passes_left and outcomes.get("passed", 0) > 0 else "unknown"
-                c_idx = intern_catalog(d["nodeid"], d["level"], d["targets"], d["version_id"])
-                entries.append([c_idx, tier, inferred_res])
-
         missing_count = max(0, total_reported - len(entries))
         if not entries and not outcomes:
             continue
-        cmd_ev_id = None
+        call_id = ev.get("tool_call_id") or p.get("call_id")
+        cmd_ev_id = next((e["id"] for e in view_events if call_id and e.get("tool_call_id") == call_id), None)
         if ev["event_type"] == "history.pytest_result":
             cmd_ev_id = f"{tid}:hpy:{ev['sequence']}"
             view_events.append({
@@ -1567,9 +1607,95 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             })
         runs_out[rid] = [tid, start_ts, entries, missing_count, end_ts, outcomes, cmd_ev_id]
 
+    # 6c. Shared command adapters: unittest, standalone checks, builds, and other
+    # runners. Both historical imports and live hooks reach this exact pathway.
+    represented_events = {r[6] for r in runs_out.values() if len(r) > 6 and r[6]}
+    unittest_names = defaultdict(list)
+    for definition in discovered_by_nodeid.values():
+        nodeid = definition["nodeid"]
+        path, *symbols_ = nodeid.split("::")
+        if len(symbols_) < 2:
+            continue
+        module = path.removesuffix(".py").replace("/", ".")
+        for prefix in {module, module.rsplit(".", 1)[-1]}:
+            name = ".".join([prefix, *symbols_])
+            if not any(d["nodeid"] == nodeid for d in unittest_names[name]):
+                unittest_names[name].append(definition)
+
+    for event in list(view_events):
+        if event.get("type") != "commandExecution" or event["id"] in represented_events:
+            continue
+        checks = command_checks(event.get("input", {}).get("command", ""), event.get("output", ""), event.get("exit_code"),
+                                cwd=event.get("cwd") or str(store.project), project=store.project,
+                                test_paths={p for p, role in map_files.items() if role == "test"})
+        if not checks:
+            continue
+        for index, check in enumerate(checks):
+            entries = []
+            if check["runner"] == "pytest":
+                # The transcript adapter normally owns these. Preserve a summary
+                # if a different transcript schema did not emit its rich record.
+                parsed = parse_pytest_output(event.get("output", ""))
+                check["outcomes"] = parsed["outcomes"]
+                check["total"] = sum(v for k, v in parsed["outcomes"].items() if k != "deselected") or None
+                check["unit"] = "instance"
+                check["items"] = [{"identity": n, "result": OUTCOME_TO_VIEW.get(s, "unknown")} for n, s in parsed["node_outcomes"].items()]
+            for observed in check.get("items", []):
+                identity = observed["identity"]
+                candidates = unittest_names.get(identity, [])
+                definition = candidates[0] if len(candidates) == 1 else observed_definition(identity, event.get("cwd"))
+                path = definition["path"] if definition else identity.split("::")[0] if "::" in identity else ""
+                if not path and observed.get("path"):
+                    from .verification import _relative
+                    path = _relative(observed["path"], event.get("cwd") or str(store.project), store.project) or ""
+                if path and path not in map_files:
+                    map_files[path] = "test"
+                    file_lifetimes[path].append({"at": event["time"], "present": True})
+                item_meta = {"file": path, "unit": "instance", "target_basis": "static_reference" if definition else "unknown",
+                             "version_basis": "snapshot_candidate" if definition else "unknown", "result_basis": "output"}
+                cidx = intern_catalog(definition["nodeid"] if definition else identity,
+                                      definition["level"] if definition else None,
+                                      definition["targets"] if definition else {},
+                                      definition["version_id"] if definition else None, item_meta)
+                entries.append([cidx, "command_or_output", observed["result"]])
+            if check["unit"] == "check":
+                paths = [p for p in check["paths"] if p in map_files]
+                # One operation is one check, even when its command names N files.
+                file = paths[0] if check["kind"] == "script" and paths else ""
+                targets = {p: [1, "命令指定范围"] for p in paths if p != file}
+                relation = "command_target"
+                if file and file.endswith(".py") and file in latest_files:
+                    # Script imports are source candidates, never dynamic coverage.
+                    from .pytest_static import resolve_module_path
+                    try:
+                        script_tree = ast.parse(latest_files[file][0] or "")
+                    except (SyntaxError, ValueError):
+                        script_tree = None
+                    for node in ast.walk(script_tree) if script_tree else ():
+                        mods = [(node.module, node.level)] if isinstance(node, ast.ImportFrom) else [(a.name, 0) for a in node.names] if isinstance(node, ast.Import) else []
+                        for module, level in mods:
+                            target = resolve_module_path(module or "", level, file, latest_files)
+                            if target and map_files.get(target) == "product":
+                                targets[target] = [1, "模块导入"]
+                                relation = "static_reference"
+                metadata = {"file": file, "unit": "check", "target_basis": "command_target", "version_basis": "unknown"}
+                metadata.update(target_basis=relation, version_basis="snapshot_candidate" if relation=="static_reference" else "unknown")
+                cidx = intern_catalog((file + "::" if file else "") + check["label"],
+                                      0 if check["kind"] == "static" else None, targets, None, metadata)
+                entries.append([cidx, "command_or_output", check["status"]])
+            total = check.get("total")
+            metadata = {k: check[k] for k in ("runner", "kind", "unit", "label", "status", "proof", "compound", "exit_code")}
+            metadata.update({"reported_total": total, "granularity": check.get("granularity", "case" if check.get("items") else "command"),
+                             "source_event_id": event["id"], "version_basis": "snapshot_candidate" if check.get("items") else "unknown"})
+            rid = f"verify_{event['id']}_{index}"
+            runs_out[rid] = [event["turn"], event.get("started_at") or event["time"], entries,
+                            max(0, total - len(entries)) if total is not None else 0,
+                            event.get("ended_at") or event["time"], check["outcomes"], event["id"], metadata]
+        represented_events.add(event["id"])
+
     runs_out = dict(sorted(runs_out.items(), key=lambda kv: _epoch_ms(kv[1][1])))
 
-    # 6c. Populate concise factual notes for local-only / TPP synthetic rounds lacking chat text
+    # 6d. Populate concise factual notes for local-only / TPP synthetic rounds lacking chat text
     for stid in synthetic_local_turns:
         if stid in dialogues:
             continue
@@ -1665,7 +1791,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     dataset_obj = {
         "project": store.project.name,
         "source": "TraceAtlas Collector",
-        "historyComplete": True,
+        "historyComplete": False,
         "sharedWorkspace": True,
         "sessions": sessions_list,
         "events": view_events,
@@ -1673,7 +1799,14 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
         "fileLifetimes": dict(file_lifetimes),
         "references": references,
         "testSources": test_sources,
+        "captureSummary": {"excludedFiles": len(excluded_paths), "generatedDirectories": sorted(generated_dirs(store, cfg)),
+                           "history": "partial", "executionCoverage": "recorded_sources_only"},
     }
+    # Apply the same policy to already-recorded changes; excluding baseline
+    # files alone would allow old patch events to reintroduce generated files.
+    for event in view_events:
+        if event.get("files"):
+            event["files"] = [f for f in event["files"] if not f.get("path") or allowed(store, f["path"], cfg)]
 
     noise={".traceatlas",".git",".venv","venv","__pycache__",".pytest_cache","node_modules",".idea",".vscode","dist","build"}
     subdirs=set()

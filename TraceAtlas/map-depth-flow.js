@@ -25,7 +25,7 @@
       if(test?.side!=='test')continue;
       const targets=[...new Set(Object.keys(row.item.targets).map(path=>path.toLowerCase()))]
         .filter(target=>stats.get(target)?.file.side==='product');
-      records.push({row,source,from:test.atlasGroup,level:row.item.level??5,targets:targets.length?targets:[missing]});
+      records.push({row,source,from:test.atlasGroup,level:row.item.level??5,denominator:row.item.unit==='source'?1:Math.max(1,targets.length),targets:targets.length?targets:[missing]});
     }
     return records;
   }
@@ -83,18 +83,18 @@
           file.failed||=failed(record.row);
         }
       }
-      matched.push({...record,targets,denominator:record.targets.length});
+      matched.push({...record,targets});
       if(depth!=null&&depth!==record.level)continue;
       evidence.push(record.row);
       for(const target of targets){
         const id=route?target:incoming?(group?record.from:record.source):
           group?(stats.get(target)?.file.atlasGroup??missing):target;
-        mappings.set(id,(mappings.get(id)??0)+1/record.targets.length);
+        mappings.set(id,(mappings.get(id)??0)+1/record.denominator);
       }
     }
     const mapping=[...mappings].map(([id,weight])=>({name:names(id),weight})).sort((a,b)=>b.weight-a.weight);
     const file=kind==='file'?{key,incoming}:null;
-    return {title,totals,evidence,depth,mapping,matched,file,files:files&&[...files.values()],heading:incoming?'来源测试':'映射目标'};
+    return {title,totals,evidence,depth,mapping,matched,file,files:files&&[...files.values()],heading:incoming?'来源测试':'映射目标',sourceOnly:evidence.length>0&&evidence.every(row=>row.run.unit==='source')};
   }
 
   function symbolRows(composition,profileFor){
@@ -156,6 +156,17 @@
     return slots;
   }
 
+  function weightedSlots(groups,node,other,scale){
+    const slots=new Map();
+    for(const paths of groups.values()){
+      paths.sort((a,b)=>other(a).y-other(b).y||a.key.localeCompare(b.key));
+      const gap=1.2,total=paths.reduce((sum,p)=>sum+p.weight*scale,0)+gap*Math.max(0,paths.length-1);
+      let cursor=node(paths[0]).y-total/2;
+      for(const path of paths){const width=path.weight*scale;slots.set(path,{y:cursor+width/2,width});cursor+=width+gap;}
+    }
+    return slots;
+  }
+
   function channel({start,end},coast){
     const [x1,y1]=start,[x2,y2]=end,[left,right]=coast??[x1,x2],mid=(left+right)/2;
     return 'M'+[x1,y1].map(n)+(coast?' L'+[left,y1].map(n):'')+
@@ -175,11 +186,20 @@
     }
     const source=path=>from.get(path.from),target=path=>to.get(path.to);
     const sources=groupBy(paths,p=>p.from),targets=groupBy(paths,p=>p.to);
-    const left=allocate(sources,source,target),right=allocate(targets,target,source);
+    const capacities=[...sources.values()].map(ps=>({ps,node:source(ps[0])})).concat([...targets.values()].map(ps=>({ps,node:target(ps[0])})));
+    const scale=Math.max(Number.EPSILON,Math.min(12,36/Math.max(1,...paths.map(p=>p.weight)),...capacities.map(({ps,node})=>Math.max(1,node.span*1.5-1.2*(ps.length-1))/ps.reduce((sum,p)=>sum+p.weight,0))));
+    const left=weightedSlots(sources,source,target,scale),right=weightedSlots(targets,target,source,scale);
     return paths.map(path=>{
       const a=left.get(path),b=right.get(path);
-      return {path,start:[source(path).x(a),a],end:[target(path).x(b),b]};
+      return {path,start:[source(path).x(a.y),a.y],end:[target(path).x(b.y),b.y],width:a.width};
     });
+  }
+
+  function ribbon(shape,coast){
+    const half=shape.width/2,[x1,y1]=shape.start,[x2,y2]=shape.end;
+    const left=coast?.[0]??x1,right=coast?.[1]??x2,mid=(left+right)/2;
+    return 'M'+[x1,y1-half].map(n)+' L'+[left,y1-half].map(n)+' C'+[mid,y1-half,mid,y2-half,right,y2-half].map(n)+
+      ' L'+[x2,y2-half].map(n)+' L'+[x2,y2+half].map(n)+' L'+[right,y2+half].map(n)+' C'+[mid,y2+half,mid,y1+half,left,y1+half].map(n)+' L'+[x1,y1+half].map(n)+' Z';
   }
 
   const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
@@ -194,8 +214,8 @@
     });
   }
   function clear(lines,obstacles,coast){
-    const pad=2;
-    for(const {path,start,end} of lines){
+    for(const {path,start,end,width=0} of lines){
+      const pad=Math.max(2,width/2+1);
       let [x1,y1]=start,[x2,y2]=end;
       if(x1>=x2)return false;
       const bounds=[x1-pad,Math.min(y1,y2)-pad,x2+pad,Math.max(y1,y2)+pad];
@@ -240,7 +260,7 @@
       return '<g class="flat-depth-route'+(!primary?' is-hidden':'')+(faded?' is-muted':'')+(align?(editedIslands.has(path.to)?' is-edit-aligned':' is-regression-muted'):'')+'" data-channel-from="'+escape(path.from)+
         '" data-channel-to="'+escape(path.to)+'" data-channel-primary="'+primary+'"'+action+
         ' style="color:'+(depth!=null&&!faded?colors[depth]:'#5c7794')+'"><title>'+escape(title)+'</title>'+
-        '<path class="channel-line" d="'+d+'"/><path class="channel-hit" d="'+d+'"/></g>';
+        '<path class="channel-ribbon" d="'+ribbon(shape,layout.coast)+'"/><path class="channel-hit" d="'+d+'" style="stroke-width:'+Math.max(9,shape.width+3)+'"/></g>';
     }).join('');
     const marker='<defs><marker id="channel-arrow" viewBox="0 0 7 8" refX="6.5" refY="4" markerWidth="6" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L6 4 L1 7" fill="none" stroke="#5c7794" stroke-width="1.1"/></marker></defs>';
     const terminalLabel=routes.some(path=>path.to===missing&&(!focus||focus.has(path.key)))?
@@ -279,17 +299,17 @@
         '<span class="depth-file-name">'+escape(name)+'</span>'+strip(bins,false)+
         '<span class="depth-file-status'+(failed?' is-failed':'')+'" aria-hidden="true"></span></button>';
     }).join('');
-    host.innerHTML='<div class="depth-panel-head"><div><h3>执行深度</h3><div class="depth-context" title="'+escape(title)+'">'+escape(title)+'</div></div>'+
+    host.innerHTML='<div class="depth-panel-head"><div><h3>'+(composition.sourceOnly?'源码关联候选':'验证条目深度')+'</h3><div class="depth-context" title="'+escape(title)+'">'+escape(title)+'</div></div>'+
       '<button type="button" id="depth-inspector-close" class="quiet" aria-label="关闭选择详情">×</button></div>'+
       (size?strip(totals,true):'<p class="detail-note">当前范围内无执行记录。</p>')+
       '<div class="depth-counts">'+legend+'</div>'+
       (files?'<div class="depth-chart-heading"><strong>文件深度构成</strong>'+redLegend+'</div><div class="depth-file-chart">'+fileRows+'</div>':
         file&&symbolProfile?'<div class="depth-symbol-chart"></div>':
-        size?'<div class="depth-chart-heading"><strong>pytest 重跑记录</strong>'+redLegend+'</div>'+
-          '<p class="depth-chart-note">每行一个测试，按执行顺序排列。</p>'+
+        size?'<div class="depth-chart-heading"><strong>'+(composition.sourceOnly?'源码引用':'验证记录')+'</strong>'+redLegend+'</div>'+
+          '<p class="depth-chart-note">'+(composition.sourceOnly?'关联不代表已经执行或动态覆盖。':'每行一个条目，按执行顺序排列。')+'</p>'+
           '<div class="depth-executions"></div><div class="depth-execution-evidence" hidden></div>':'')+
       (mapping.length?'<details class="depth-mapping-details"><summary>'+heading+' · '+mapping.length+'</summary>'+
-        '<div class="depth-mapping-head"><span>每次执行按目标数分摊</span><span>映射权重</span></div>'+
+        '<div class="depth-mapping-head"><span>'+(composition.sourceOnly?'不同文件引用关系计数':'每个条目按目标数分摊')+'</span><span>映射权重</span></div>'+
         '<ul class="depth-mapping">'+mapping.map(({name,weight})=>'<li><span title="'+escape(name)+'">'+escape(name)+'</span><strong>'+
         (weight<.01?'&lt;0.01':labels.format(weight))+'</strong></li>').join('')+'</ul></details>':'');
     host.querySelector('#depth-inspector-close').onclick=close;
