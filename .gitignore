@@ -1,8 +1,10 @@
 # Local archive (obsolete midterm artifacts & historical bundles)
 /TraceAtlas/_archive/
 
-# Runtime collector state & caches (per-machine)
+# Runtime collector state & caches (per-machine), except curated repo datasets
 .traceatlas/
+!TraceAtlas/datasets/**/.traceatlas/
+!TraceAtlas/datasets/**/.traceatlas/bundle_cache.json
 
 # Python virtualenvs, caches & build outputs
 .venv/

@@ -5,8 +5,37 @@
   const isOnline=/^[A-Za-z0-9_-]{32,}$/.test(token)&&location.protocol.startsWith('http');
 
   const demoCache=new Map();
+  const loadedFiles=new Map();
   let workspaces=[],currentSelection='sts2',activeWorkspaceId=null,lastSequence=null,polling=false,switchTicket=0;
-  let folderState=null,currentSubdir='',workspaceSyncing=false,cancelStream=null,loading=false;
+  let folderState=null,currentSubdir='',workspaceSyncing=false,cancelStream=null,loading=false,fileInputEl=null;
+  function ensureFileInput(){
+    if(fileInputEl)return fileInputEl;
+    fileInputEl=document.createElement('input');
+    fileInputEl.type='file';
+    fileInputEl.accept='.json,.traceatlas';
+    fileInputEl.hidden=true;
+    document.body.appendChild(fileInputEl);
+    fileInputEl.onchange=async()=>{
+      const file=fileInputEl.files?.[0];
+      fileInputEl.value='';
+      if(!file)return;
+      try{
+        root.TraceAtlasApp.setLoadProgress(20,'解析数据文件…');
+        const parsed=JSON.parse(await file.text());
+        const bundle=(parsed&&typeof parsed.bundle==='object'&&parsed.bundle)?parsed.bundle:parsed;
+        if(!bundle||!bundle.dataset||!Array.isArray(bundle.dataset.events)){
+          throw new Error('不是有效的 TraceAtlas bundle_cache.json 数据文件');
+        }
+        const key='file:'+file.name;
+        loadedFiles.set(key,{name:file.name.replace(/\.json$/i,''),bundle});
+        await selectSource(key,{preserveUrl:true});
+      }catch(err){
+        root.TraceAtlasApp.setStatusNote('读取文件失败：'+err.message);
+        root.TraceAtlasApp.finishLoadProgress();
+      }
+    };
+    return fileInputEl;
+  }
   const sequence=value=>value.asOfSequence??value.as_of_sequence;
   const bundlePath=(wid,subdir=currentSubdir,nosync=true)=>'/api/bundle?'+new URLSearchParams({workspace:wid,subdir,...(nosync?{nosync:'1'}:{})});
   function updateUrl(){
@@ -107,7 +136,11 @@
         opt.title=(ws.root??ws.path)+(ws.session_count?' · '+ws.session_count+' 会话':'');
         liveGroup.append(opt);
       }
+      for(const [fkey,fmeta] of loadedFiles){
+        liveGroup.append(new Option('📄 '+fmeta.name,fkey));
+      }
       liveGroup.append(new Option('接入本机目录…','__pick__'));
+      liveGroup.append(new Option('打开 .traceatlas 数据文件…','__pick_file__'));
       select.append(liveGroup);
 
       if(discoveredList.length){
@@ -127,6 +160,10 @@
       demoGroup.append(new Option('STS2 Agent','sts2'),new Option('sszx_vs_zz','sszx'));
       select.append(demoGroup);
     }else{
+      for(const [fkey,fmeta] of loadedFiles){
+        select.append(new Option('📄 '+fmeta.name,fkey));
+      }
+      select.append(new Option('打开 .traceatlas 数据文件…','__pick_file__'));
       select.append(new Option('STS2 Agent','sts2'),new Option('sszx_vs_zz','sszx'));
     }
     if([...select.options].some(o=>o.value===currentSelection))select.value=currentSelection;
@@ -136,6 +173,9 @@
     if(value==='__pick__'){
       $('review-dataset').value=currentSelection;openFolderPicker();return;
     }
+    if(value==='__pick_file__'){
+      $('review-dataset').value=currentSelection;ensureFileInput().click();return;
+    }
     const ticket=++switchTicket;
     cancelStream?.();root.TraceAtlasApp.cancelLoad();
     loading=true;activeWorkspaceId=null;lastSequence=null;workspaceSyncing=false;
@@ -144,6 +184,12 @@
     if(!preserveUrl)updateUrl();
     root.TraceAtlasApp.setLoadProgress(0,'准备加载…');
     try{
+      if(value.startsWith('file:')){
+        const entry=loadedFiles.get(value);
+        if(!entry)throw new Error('数据文件未加载');
+        currentSubdir='';populateSubdirs(null);
+        await root.TraceAtlasApp.loadBundle(entry.bundle,{key:value,preserveState:false,note:'单文件数据 · '+entry.name});return;
+      }
       if(value==='sts2'||value==='sszx'){
         currentSubdir='';populateSubdirs(null);
         await root.TraceAtlasApp.loadBundle(loadOfflineDemo(value),{key:value,preserveState:false,note:''});return;

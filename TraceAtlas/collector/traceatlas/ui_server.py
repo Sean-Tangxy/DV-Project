@@ -70,6 +70,7 @@ class WorkspaceHub:
             else {}
         )
         self.stores: dict[str, Store] = {}
+        self.snapshots: dict[str, Path] = {}
         self.bundle_cache: dict[tuple[str, int, str], dict] = {}
         self.sync_states: dict[str, dict] = {}
         self.build_locks: dict[str, threading.Lock] = {}
@@ -96,12 +97,30 @@ class WorkspaceHub:
         return False
 
     @staticmethod
+    def _is_snapshot_workspace(folder: Path) -> bool:
+        state = folder / STATE_DIR_NAME
+        return (state / "bundle_cache.json").is_file() and not (state / "events.sqlite3").is_file()
+
+    @staticmethod
+    def _snapshot_wid(folder: Path) -> str:
+        return "snap_" + hashlib.sha1(_norm_dir(str(folder)).encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def _repo_dataset_folders(cls) -> list[Path]:
+        root = Path(__file__).resolve().parents[2] / "datasets"
+        if not root.is_dir():
+            return []
+        return sorted(d for d in root.iterdir() if d.is_dir() and cls._is_snapshot_workspace(d))
+
+    @staticmethod
     def _workspace_mtime_iso(raw_path: str) -> str:
         from datetime import datetime, timezone
 
-        db = Path(raw_path) / STATE_DIR_NAME / "events.sqlite3"
+        state = Path(raw_path) / STATE_DIR_NAME
+        db = state / "events.sqlite3"
+        snap = state / "bundle_cache.json"
         try:
-            target = db if db.is_file() else Path(raw_path)
+            target = db if db.is_file() else (snap if snap.is_file() else Path(raw_path))
             return datetime.fromtimestamp(target.stat().st_mtime, timezone.utc).isoformat().replace("+00:00", "Z")
         except OSError:
             return ""
@@ -155,6 +174,23 @@ class WorkspaceHub:
 
         ordered=[by_norm.pop(_norm_dir(item["path"])) for item in sidebar if _norm_dir(item["path"]) in by_norm]
         ordered.extend(item for item in by_norm.values() if not nested(item["path"]))
+        existing_norms = {_norm_dir(item["path"]) for item in ordered}
+        for ds in self._repo_dataset_folders():
+            norm = _norm_dir(str(ds))
+            wid = self._snapshot_wid(ds)
+            with self.lock:
+                self.snapshots[wid] = ds
+            if norm not in existing_norms:
+                ordered.append({
+                    "id": wid,
+                    "path": str(ds),
+                    "name": f"{ds.name} (共享数据)",
+                    "connected": True,
+                    "snapshot": True,
+                    "session_count": 0,
+                    "updated_at": self._workspace_mtime_iso(str(ds)),
+                    "sessions": [],
+                })
         return ordered
 
     def connect(self, raw_path: str) -> dict:
@@ -162,6 +198,14 @@ class WorkspaceHub:
         evidence_dir = folder / STATE_DIR_NAME
         if is_path_redirect(folder) or is_path_redirect(evidence_dir):
             raise ValueError("工作区目录或证据目录不能是符号链接。")
+        if self._is_snapshot_workspace(folder):
+            wid = self._snapshot_wid(folder)
+            with self.lock:
+                self.snapshots[wid] = folder
+                if self.registered.get(wid) != str(folder):
+                    self.registered[wid] = str(folder)
+                    self._save_catalog()
+            return {"id": wid, "name": folder.name, "path": str(folder), "snapshot": True}
         norm = os.path.normcase(str(folder))
         with self.lock:
             wid = next((k for k, v in self.registered.items() if os.path.normcase(str(Path(v))) == norm), None)
@@ -252,7 +296,28 @@ class WorkspaceHub:
                     "syncProgress":dict(state.get("syncProgress",{"done":0,"total":0})),
                     **({"syncError":state["error"]} if state.get("error") else {})}
 
+    def _snapshot_folder(self, wid: str) -> Path | None:
+        with self.lock:
+            if wid in self.snapshots:
+                return self.snapshots[wid]
+            raw = self.registered.get(wid)
+        if raw:
+            folder = Path(raw)
+            if folder.is_dir() and self._is_snapshot_workspace(folder):
+                with self.lock:
+                    self.snapshots[wid] = folder
+                return folder
+        for ds in self._repo_dataset_folders():
+            if self._snapshot_wid(ds) == wid:
+                with self.lock:
+                    self.snapshots[wid] = ds
+                return ds
+        return None
+
     def sync(self, wid: str, *, force: bool = False, on_progress=None) -> dict:
+        if self._snapshot_folder(wid) is not None:
+            return {"workspace_id": wid, "as_of_sequence": 0, "ingested": 0,
+                    "monitor_active": False, "syncing": False, "syncProgress": {"done": 0, "total": 0}, "snapshot": True}
         store = self._get_store(wid)
         now = time.monotonic()
         with self.lock:
@@ -342,6 +407,16 @@ class WorkspaceHub:
             return built
 
     def bundle(self, wid: str, *, subdir=None, nosync=False, on_progress=None) -> dict:
+        snap_folder = self._snapshot_folder(wid)
+        if snap_folder is not None:
+            cache_file = snap_folder / STATE_DIR_NAME / "bundle_cache.json"
+            saved = json.loads(cache_file.read_text(encoding="utf-8"))
+            full = saved["bundle"] if isinstance(saved.get("bundle"), dict) else saved
+            full = {**full, "workspace_id": wid, "as_of_sequence": saved.get("as_of_sequence", full.get("as_of_sequence", 0))}
+            subdir = normalize_subdir(subdir)
+            if subdir:
+                return filter_bundle_by_subdir(full, subdir)
+            return full
         store=self._get_store(wid)
         if not nosync:
             self.sync(wid,force=True,on_progress=on_progress)
