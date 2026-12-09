@@ -1204,6 +1204,10 @@
       try{const p=JSON.parse(state.depthSelection.key);if(Array.isArray(p)&&p.length===2)routePair=p;}catch{}
     }
     const level=state.file?3:(island||routePair)?2:1;
+    const isTestFileSel=Boolean(state.file&&M.files.get(state.file)?.side==='test');
+    const isTestIslandSel=Boolean(!state.file&&island&&island.side==='test');
+    const isTestOrigin=isTestFileSel||isTestIslandSel;
+    const isProductFileLevel=level===3&&!isTestOrigin;
     const visible=[...(mapSnapshot?.stats.keys()??[])];
     const fileMissingInTurn=Boolean(state.file&&!mapSnapshot?.stats.has(state.file));
     const routeTests=routePair?uniqueRows((renderScope?.filtered??[]).filter(row=>{
@@ -1212,18 +1216,40 @@
       if(routePair[1]==='unmapped')return !targets.some(p=>M.files.get(pathKey(p))?.side==='product');
       return targets.some(p=>M.files.get(pathKey(p))?.atlasGroup===routePair[1]);
     })):null;
-    const keys=state.file?[state.file]:routePair
-      ?visible.filter(key=>{const g=M.files.get(key)?.atlasGroup;return g===routePair[0]||g===routePair[1];})
+    const testOriginTests=isTestOrigin?uniqueRows((renderScope?.filtered??[]).filter(row=>{
+      const tf=pathKey(row.item.file);
+      return isTestFileSel?tf===state.file:M.files.get(tf)?.atlasGroup===island.name;
+    })):null;
+    const linkedProductKeys=isTestOrigin?(()=>{
+      const linked=new Set();
+      for(const row of testOriginTests??[]){
+        for(const p of Object.keys(row.item.targets??{})){
+          const pk=pathKey(p);
+          if(M.files.get(pk)?.side==='product')linked.add(pk);
+        }
+      }
+      const sourceKeys=isTestFileSel?[state.file]:visible.filter(k=>M.files.get(k)?.atlasGroup===island.name);
+      for(const tk of sourceKeys){
+        for(const pk of mapSnapshot?.stats.get(tk)?.targets??[]){
+          if(M.files.get(pk)?.side==='product')linked.add(pk);
+        }
+      }
+      return [...linked];
+    })():null;
+    const scopedTests=routeTests??testOriginTests;
+    const keys=isTestOrigin?linkedProductKeys
+      :state.file?[state.file]
+      :routePair?visible.filter(key=>M.files.get(key)?.side==='product'&&M.files.get(key)?.atlasGroup===routePair[1])
       :visible.filter(key=>!island||M.files.get(key)?.atlasGroup===island.name);
     const couplingFileScoped=key=>{
-      if(!routeTests)return couplingFile(key);
+      if(!scopedTests)return couplingFile(key);
       const file=M.files.get(key),edit=scopeEdits.get(key);
-      const matched=routeTests.filter(row=>ReviewData.matchesFile(row.item,key));
+      const matched=scopedTests.filter(row=>ReviewData.matchesFile(row.item,key));
       return {key,name:file?.path??key,kind:'file',edited:!!edit,added:edit?.added??0,removed:edit?.removed??0,lines:edit?.lines??0,known:edit?.known??true,tests:uniqueRows(matched)};
     };
-    let rows=level===3?(fileMissingInTurn?[]:couplingSymbols(state.file).filter(row=>row.edited||row.tests.length)):keys.map(couplingFileScoped).filter(row=>row.edited||row.tests.length);
-    const isTestSide=state.file?M.files.get(state.file)?.side==='test':Boolean(island&&island.side==='test');
-    const isAddedRisk=row=>row.edited&&!row.tests.length&&(isTestSide||row.added>0||!row.known);
+    let rows=isProductFileLevel?(fileMissingInTurn?[]:couplingSymbols(state.file).filter(row=>row.edited||row.tests.length)):keys.map(couplingFileScoped).filter(row=>row.edited||row.tests.length);
+    const isTestSide=false;
+    const isAddedRisk=row=>row.edited&&!row.tests.length&&(row.added>0||!row.known);
     if(level===1){
       const islands=new Map();
       for(const row of rows){
@@ -1237,29 +1263,29 @@
       rows=[...islands.values()].map(row=>({...row,tests:uniqueRows(row.tests)}));
     }
     const status=row=>row.risk?'unverified':(isAddedRisk(row)?'unverified':(row.edited?'verified':'regression'));
-    if(level!==3){
+    if(!isProductFileLevel){
       rows.sort((a,b)=>({unverified:0,verified:1,regression:2}[status(a)]-({unverified:0,verified:1,regression:2}[status(b)]))||b.added-a.added||b.lines-a.lines||a.name.localeCompare(b.name));
     }
-    const units=level===3?rows:keys.filter(key=>M.files.get(key)?.side===(isTestSide?'test':'product')).map(couplingFileScoped);
+    const units=isProductFileLevel?rows:keys.filter(key=>M.files.get(key)?.side==='product').map(couplingFileScoped);
     const edited=units.filter(row=>row.edited),verified=edited.filter(row=>row.tests.length),risk=edited.filter(isAddedRisk).length;
-    const tests=routeTests??uniqueRows(keys.flatMap(key=>couplingFile(key).tests)),bins=binsOf(tests);
+    const tests=scopedTests??uniqueRows(keys.flatMap(key=>couplingFile(key).tests)),bins=binsOf(tests);
     const added=edited.reduce((n,row)=>n+row.added,0),removed=edited.reduce((n,row)=>n+row.removed,0);
     const parentGroup=state.file?M.files.get(state.file)?.atlasGroup:null;
     const parentLabel=parentGroup?M.atlas.byGroup.get(parentGroup)?.label??parentGroup:'';
     const routeFromLabel=routePair?M.atlas.byGroup.get(routePair[0])?.label??routePair[0]:'';
     const routeToLabel=routePair?(routePair[1]==='unmapped'?'无目标映射':(M.atlas.byGroup.get(routePair[1])?.label??routePair[1])):'';
     const label=level===3?M.files.get(state.file)?.path:routePair?routeFromLabel+' → '+routeToLabel:island?.label??'';
-    $('detail-kind').textContent=routePair?'航道':isTestSide?(level===3?'测试文件':'测试岛'):['','总览','单岛','单文件'][level];
+    $('detail-kind').textContent=routePair?'航道 → 项目':isTestFileSel?'测试文件 → 项目':isTestIslandSel?'测试岛 → 项目':['','总览','单岛','单文件'][level];
     const breadcrumb=level===1?'':routePair
       ?'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span><button type="button" data-coupling-island="'+E(routePair[0])+'">'+E(short(routeFromLabel,16))+'</button><span>→</span>'+(routePair[1]==='unmapped'?'<strong>无目标映射</strong>':'<button type="button" data-coupling-island="'+E(routePair[1])+'">'+E(short(routeToLabel,16))+'</button>')+'</div>'
-      :'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span>'+(level===3&&parentLabel?'<button type="button" data-coupling-parent>'+E(short(parentLabel,18))+'</button><span>/</span>':'')+'<strong>'+E(label)+'</strong></div>';
+      :'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span>'+(level===3&&parentLabel?'<button type="button" data-coupling-parent>'+E(short(parentLabel,18))+'</button><span>/</span>':'')+'<strong>'+E(label)+'</strong>'+(isTestOrigin?'<span>→</span><span>关联项目</span>':'')+'</div>';
     const compactNum=n=>n>=10000?(n/1000).toFixed(1).replace(/\.0$/,'')+'k':String(n);
     const editSub=added||removed?'+'+compactNum(added)+'/-'+compactNum(removed):'';
     const editTitle=added||removed?'+'+added+' / -'+removed:'';
-    const kpiEditLabel=isTestSide?(level===3?'修改用例':'修改测试'):(level===3?'修改符号':'修改文件');
-    const kpiRateLabel=isTestSide?'已运行率':'已测率';
-    const kpiRiskLabel=isTestSide?'未运行':'未测风险';
-    const kpiTestLabel=isTestSide?'执行实例':'测试实例';
+    const kpiEditLabel=isProductFileLevel?'修改符号':'修改文件';
+    const kpiRateLabel='已测率';
+    const kpiRiskLabel='未测风险';
+    const kpiTestLabel='测试实例';
     let html='<div class="detail coupling-panel" data-coupling-level="'+level+'">'+breadcrumb+
       '<section class="coupling-summary" aria-label="耦合摘要"><div><small>'+kpiEditLabel+'</small><strong>'+edited.length+'</strong>'+(editSub?'<span title="'+editTitle+'">'+editSub+'</span>':'')+'</div><div><small>'+kpiRateLabel+'</small><strong>'+(edited.length?Math.round(100*verified.length/edited.length)+'%':'—')+'</strong>'+(edited.length?'<span>'+verified.length+'/'+edited.length+'</span>':'')+'</div><div class="'+(risk?'is-risk':'')+'"><small>'+kpiRiskLabel+'</small><strong>'+risk+'</strong></div><div><small>'+kpiTestLabel+'</small><strong>'+tests.length+'</strong>'+depthStrip(bins)+'</div></section>';
     const bars=rows,rawTestMax=Math.max(0,...bars.map(row=>row.tests.length)),rawEditMax=Math.max(0,...bars.map(row=>row.lines));
@@ -1341,7 +1367,7 @@
     });
     const layers=[...layerMap.values()].sort((a,b)=>b.order-a.order||((b.cycleIndex??0)-(a.cycleIndex??0)));
     const multiTurnLayers=distinctTurns.size>1;
-    if(level===3)html+='<div class="symbol-focus-bar" data-symbol-focus hidden></div>';
+    if(isProductFileLevel)html+='<div class="symbol-focus-bar" data-symbol-focus hidden></div>';
     html+='<section class="brick-section"><div class="section-head-row"><h3>测试实例</h3><span class="brick-readout" data-brick-readout>共 '+totalBricks+' 块'+(layers.length>1?' · '+layers.length+' 层':'')+'</span></div>';
     if(totalBricks){
       html+='<div class="brick-wall brick-wall-layered'+brickDensity+'" data-brick-wall>'+layers.map(layer=>{
