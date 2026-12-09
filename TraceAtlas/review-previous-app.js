@@ -1080,10 +1080,12 @@
     if(level===1){
       const islands=new Map();
       for(const row of rows){
-        const group=M.files.get(row.key)?.atlasGroup;if(!group)continue;
+        const fileMeta=M.files.get(row.key);
+        if(fileMeta?.side!=='product')continue;
+        const group=fileMeta?.atlasGroup;if(!group||group==='test::cluster::unmapped')continue;
         if(!islands.has(group))islands.set(group,{key:group,name:M.atlas.byGroup.get(group)?.label??group,kind:'island',edited:false,added:0,removed:0,lines:0,known:true,tests:[]});
         const entry=islands.get(group);entry.edited||=row.edited;entry.added+=row.added;entry.removed+=row.removed;entry.lines+=row.lines;entry.known&&=row.known;entry.tests.push(...row.tests);
-        entry.risk||=M.files.get(row.key)?.side==='product'&&row.edited&&!row.tests.length&&(row.added>0||!row.known);
+        entry.risk||=row.edited&&!row.tests.length&&(row.added>0||!row.known);
       }
       rows=[...islands.values()].map(row=>({...row,tests:uniqueRows(row.tests)}));
     }
@@ -1126,7 +1128,7 @@
         const editDesc=row.lines?'↓+'+row.added+'/-'+row.removed:row.edited?'已改':'↓0';
         const readout=short(shortName,16)+' · ↑'+row.tests.length+(failCount?' ('+failCount+'失败)':'')+' · '+editDesc;
         const tip=E(row.name)+' · 测试 '+row.tests.length+(failCount?' · '+failCount+' 失败':'')+' · +'+row.added+'/-'+row.removed;
-        const testBar=row.tests.length?'<span class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+100*row.tests.length/testMax+'%">'+passBins.map((n,d)=>n?'<i style="flex-grow:'+n+';background:'+depthPalette.colors[d]+'"></i>':'').join('')+(failCount?'<i style="flex-grow:'+failCount+';background:#c8372d"></i>':'')+'</span>':'';
+        const testBar=row.tests.length?'<span class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+100*row.tests.length/testMax+'%">'+passBins.map((n,d)=>n?'<i style="flex-grow:'+n+';background:'+depthPalette.colors[d]+'"></i>':'').join('')+(failCount?'<i style="flex-grow:'+failCount+';background:#cfc8bc"></i>':'')+'</span>':'';
         const editSegs=row.lines
           ?(row.added?'<i style="flex-grow:'+row.added+';background:#d97706"></i>':'')+(row.removed?'<i style="flex-grow:'+row.removed+';background:#cfc8bc"></i>':'')
           :'<i style="flex-grow:1;background:#d97706"></i>';
@@ -1136,17 +1138,81 @@
     }
     const totalBricks=rows.reduce((sum,row)=>sum+row.tests.length,0);
     const brickDensity=totalBricks>200?' is-micro':totalBricks>80?' is-compact':'';
+    const editedTestCache=new Map();
+    const isTestEdited=item=>{
+      const tFile=pathKey(item?.file);
+      if(!tFile||!scopeEdits.has(tFile))return false;
+      const fnName=String(item?.identity||'').split('::').at(-1)?.split('[')[0]?.trim()||'';
+      const cacheKey=tFile+'|'+fnName;
+      if(editedTestCache.has(cacheKey))return editedTestCache.get(cacheKey);
+      let res=false;
+      const changes=symbolScope()(tFile)?.changes;
+      if(changes&&changes.size){
+        const named=[...changes.keys()].filter(n=>n&&n!=='文件级 / 未定位符号');
+        if(named.length&&fnName){
+          res=named.some(n=>n===fnName||n.split('.').at(-1)===fnName);
+        }else{
+          res=true;
+        }
+      }else{
+        res=true;
+      }
+      editedTestCache.set(cacheKey,res);
+      return res;
+    };
+    const layerMap=new Map();
+    const distinctTurns=new Set();
+    rows.forEach((row,i)=>{
+      row.tests.forEach((t,ti)=>{
+        const cyc=cycleLabels.get(t.run.id);
+        const turnObj=cyc?.turn??null;
+        if(turnObj)distinctTurns.add(turnObj.key);
+        const key=cyc?(cyc.turn.key+'#'+cyc.index):('run:'+t.run.id);
+        if(!layerMap.has(key)){
+          layerMap.set(key,{
+            key,
+            turn:turnObj,
+            cycleIndex:cyc?.index??null,
+            run:t.run,
+            order:t.run.time??0,
+            byRow:new Map(),
+            count:0,
+            editedCount:0,
+            failCount:0
+          });
+        }
+        const layer=layerMap.get(key);
+        if((t.run.time??0)>layer.order)layer.order=t.run.time??0;
+        const editedFlag=isTestEdited(t.item);
+        const failFlag=failed(t.item);
+        layer.count++;
+        if(editedFlag)layer.editedCount++;
+        if(failFlag)layer.failCount++;
+        if(!layer.byRow.has(i))layer.byRow.set(i,[]);
+        layer.byRow.get(i).push({t,ti,edited:editedFlag,fail:failFlag});
+      });
+    });
+    const layers=[...layerMap.values()].sort((a,b)=>b.order-a.order||((b.cycleIndex??0)-(a.cycleIndex??0)));
+    const multiTurnLayers=distinctTurns.size>1;
     if(level===3)html+='<div class="symbol-focus-bar" data-symbol-focus hidden></div>';
-    html+='<section class="brick-section"><div class="section-head-row"><h3>测试实例</h3><span class="brick-readout" data-brick-readout>共 '+totalBricks+' 块</span></div>';
+    html+='<section class="brick-section"><div class="section-head-row"><h3>测试实例</h3><span class="brick-readout" data-brick-readout>共 '+totalBricks+' 块'+(layers.length>1?' · '+layers.length+' 层':'')+'</span></div>';
     if(totalBricks){
-      html+='<div class="brick-wall'+brickDensity+'" data-brick-wall>'+rows.map((row,i)=>{
-        if(!row.tests.length)return '';
-        return '<div class="brick-cluster" data-brick-cluster="'+i+'" title="'+E(row.name)+'">'+row.tests.map((t,ti)=>{
-          const isFail=failed(t.item),depth=depthPalette.names[t.item.level??5]??'未知';
-          const bColor=isFail?'#c8372d':depthPalette.colors[t.item.level??5];
-          const bReadout=short(testShortName(t.item),20)+' · '+(isFail?'失败':depth);
-          return '<button type="button" class="pytest-brick'+(isFail?' is-failed':'')+'" data-brick-sym="'+i+'" data-brick-test="'+ti+'" data-brick-info="'+E(bReadout)+'" style="--brick-color:'+bColor+'" title="'+E(row.name+' ← '+executionLabel(t))+'" aria-label="'+E(bReadout)+'"></button>';
-        }).join('')+'</div>';
+      html+='<div class="brick-wall brick-wall-layered'+brickDensity+'" data-brick-wall>'+layers.map(layer=>{
+        const layerTitle=layer.cycleIndex!=null
+          ?(multiTurnLayers&&layer.turn?short(titleOf(layer.turn),12)+' · 循环 '+layer.cycleIndex:'循环 '+layer.cycleIndex)
+          :runLabel(layer.run);
+        const layerMeta=layer.count+' 块'+(layer.editedCount?' · '+layer.editedCount+' 改':'')+(layer.failCount?' · '+layer.failCount+' 败':'');
+        const clustersHtml=[...layer.byRow.entries()].map(([i,entries])=>{
+          const row=rows[i];
+          entries.sort((a,b)=>(b.edited-a.edited)||(a.fail-b.fail)||a.ti-b.ti);
+          return '<div class="brick-cluster" data-brick-cluster="'+i+'" title="'+E(row.name)+'">'+entries.map(({t,ti,edited:isEd,fail:isFail})=>{
+            const depth=depthPalette.names[t.item.level??5]??'未知';
+            const bColor=isFail?'#cfc8bc':depthPalette.colors[t.item.level??5];
+            const bReadout=short(testShortName(t.item),20)+' · '+(isFail?'失败':depth)+(isEd?' · 本轮改':'');
+            return '<button type="button" class="pytest-brick'+(isFail?' is-failed':'')+(isEd?' is-edited':'')+'" data-brick-sym="'+i+'" data-brick-test="'+ti+'" data-brick-info="'+E(bReadout)+'" style="--brick-color:'+bColor+'" title="'+E(row.name+' ← '+executionLabel(t)+(isEd?' · 本轮修改测试':''))+'" aria-label="'+E(bReadout)+'"></button>';
+          }).join('')+'</div>';
+        }).join('');
+        return '<div class="brick-layer"><div class="brick-layer-head"><span class="brick-layer-title">'+E(layerTitle)+'</span><span class="brick-layer-meta">'+E(layerMeta)+'</span></div><div class="brick-layer-body">'+clustersHtml+'</div></div>';
       }).join('')+'</div>';
     }else{
       const emptyMsg=fileMissingInTurn?'该文件在当前轮次尚未创建，切换后续轮次将继续追踪。':
@@ -1165,7 +1231,7 @@
     const brickWall=$('detail').querySelector('[data-brick-wall]');
     const brickReadout=$('detail').querySelector('[data-brick-readout]');
     const focusHost=$('detail').querySelector('[data-symbol-focus]');
-    const defaultBrickText='共 '+totalBricks+' 块';
+    const defaultBrickText='共 '+totalBricks+' 块'+(layers.length>1?' · '+layers.length+' 层':'');
     let lockedIdx=null;
     const syncHighlight=(hoverIdx=null)=>{
       const active=hoverIdx!=null?hoverIdx:lockedIdx;

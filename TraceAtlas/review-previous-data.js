@@ -77,12 +77,14 @@
       return stats.get(key);
     };
     for(const [,f] of M.mapScope.files)if(TestEvidence.present(M,f,info,eventIndex,view.session))ensure(f.path);
-    const add=(s,item)=>{const d=item.level??5;s.count++;s.histogram[d]++;s.sum+=item.level??0;if(['fail','error'].includes(item.result))s.failures[d]++;s.items.push(item);};
     const agg=aggregation??aggregate(data,view);
-    for(const {item} of agg.filtered){
-      const src=item.file?ensure(item.file):null;if(src)add(src,item);
+    const latestRunId=agg.selected?.length?agg.selected[agg.selected.length-1]?.id:null;
+    const add=(s,item,isLatest)=>{const d=item.level??5;s.count++;s.histogram[d]++;s.sum+=item.level??0;if(isLatest&&['fail','error'].includes(item.result))s.failures[d]++;s.items.push(item);};
+    for(const {run,item} of agg.filtered){
+      const isLatest=!latestRunId||run?.id===latestRunId;
+      const src=item.file?ensure(item.file):null;if(src)add(src,item,isLatest);
       for(const [path,reference] of Object.entries(item.targets)){
-        const dst=ensure(path);if(!dst)continue;add(dst,item);if(!src)continue;dst.sources.add(item.file.toLowerCase());src.targets.add(path.toLowerCase());
+        const dst=ensure(path);if(!dst)continue;add(dst,item,isLatest);if(!src)continue;dst.sources.add(item.file.toLowerCase());src.targets.add(path.toLowerCase());
         const key=item.file+'→'+path;if(!links.has(key))links.set(key,{id:key,source:item.file,target:path,count:0,evidence:[]});
         const relation=item.target_basis??(item.tier==='collector_observed'?'dynamic_coverage':'static_reference');
         const link=links.get(key);link.count++;if(link.evidence.length<12)link.evidence.push({excerpt:(relation==='dynamic_coverage'?'动态覆盖':relation==='command_target'?'命令范围':'源码引用候选')+' · '+item.identity+' · '+reference[1]+' L'+reference[0]+(item.version_basis==='snapshot_candidate'?' · 当前快照，历史版本未确认':''),tier:item.tier,type:relation});
