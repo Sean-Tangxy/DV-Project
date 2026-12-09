@@ -1474,6 +1474,8 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
                                     "version_basis": "captured" if xp.get("test_version_id") else "unknown"})
             entries.append([c_idx, "collector_observed", view_res])
 
+        if not entries and not any(v for k, v in outcomes_counter.items() if k != "deselected"):
+            continue
         cmd_ev_id = f"{tid}:pgrun:{r_seq}"
         argv = r_ev["payload"].get("argv") or ["pytest"]
         out_preview = ""
@@ -1499,9 +1501,15 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
     # Prefer exact call/run IDs. Autoloaders without call IDs may be associated
     # only when one enclosing pytest invocation has matching observed results;
     # keep that association explicitly marked as a candidate.
+    def _exec_outcomes(out):
+        return {k: v for k, v in (out or {}).items() if k != "deselected" and v}
+
     used_commands = set()
     for rid, run in runs_out.items():
         origin = plugin_sources[rid]
+        r_s = _epoch_ms(run[1])
+        r_e = _epoch_ms(run[4] or run[1])
+        r_exec = _exec_outcomes(run[5])
         candidates = []
         for event in view_events:
             if event.get("type") != "commandExecution" or event["id"] == run[6] or event["id"] in used_commands:
@@ -1511,13 +1519,15 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
             if not exact:
                 if origin.get("session_id") and event.get("session") != origin["session_id"]:
                     continue
-                if not (_epoch_ms(event.get("started_at") or event["time"]) - 1000 <= _epoch_ms(run[1]) <= _epoch_ms(event.get("ended_at") or event["time"]) + 1000):
+                ev_s = _epoch_ms(event.get("started_at") or event["time"])
+                ev_e = _epoch_ms(event.get("ended_at") or event["time"])
+                if not (ev_s - 1000 <= r_e and r_s <= ev_e + 1000):
                     continue
                 checks = command_checks(event.get("input", {}).get("command", ""), event.get("output", ""), event.get("exit_code"))
                 if len(checks) != 1 or checks[0]["runner"] != "pytest":
                     continue
                 parsed = parse_pytest_output(event.get("output", ""))
-                if not parsed["outcomes"] or parsed["outcomes"] != run[5]:
+                if not _exec_outcomes(parsed["outcomes"]) or _exec_outcomes(parsed["outcomes"]) != r_exec:
                     continue
             candidates.append((event, exact))
         exacts = [(e, x) for e, x in candidates if x]
@@ -1585,7 +1595,26 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
 
         total_reported = sum(v for k, v in outcomes.items() if k != "deselected")
         missing_count = max(0, total_reported - len(entries))
-        if not entries and not outcomes:
+        c_exec = _exec_outcomes(outcomes)
+        if not entries and not c_exec:
+            continue
+        # Deduplicate against Tier 1 plugin runs from the same execution window & outcome counts.
+        dup_tier1 = False
+        for t1_rid, t1_origin in plugin_sources.items():
+            t1_run = runs_out.get(t1_rid)
+            if not t1_run or t1_run[0] != tid:
+                continue
+            t1_call = t1_origin.get("tool_call_id")
+            if call_id and t1_call and call_id != t1_call:
+                continue
+            t1_s = _epoch_ms(t1_run[1])
+            t1_e = _epoch_ms(t1_run[4] or t1_run[1])
+            if (s_ms - 1000 <= t1_e and t1_s <= e_ms + 1000) and _exec_outcomes(t1_run[5]) == c_exec:
+                dup_tier1 = True
+                break
+        if dup_tier1:
+            if linked_command:
+                used_commands.add(linked_command)
             continue
         call_id = ev.get("tool_call_id") or p.get("call_id")
         cmd_ev_id = next((e["id"] for e in view_events if call_id and e.get("tool_call_id") == call_id), None)
@@ -1609,7 +1638,7 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
 
     # 6c. Shared command adapters: unittest, standalone checks, builds, and other
     # runners. Both historical imports and live hooks reach this exact pathway.
-    represented_events = {r[6] for r in runs_out.values() if len(r) > 6 and r[6]}
+    represented_events = {r[6] for r in runs_out.values() if len(r) > 6 and r[6]} | used_commands
     unittest_names = defaultdict(list)
     for definition in discovered_by_nodeid.values():
         nodeid = definition["nodeid"]
@@ -1640,6 +1669,21 @@ def build_group3_bundle(store, *, cloud_tpp_hint: dict | None = None, subdir=Non
                 check["total"] = sum(v for k, v in parsed["outcomes"].items() if k != "deselected") or None
                 check["unit"] = "instance"
                 check["items"] = [{"identity": n, "result": OUTCOME_TO_VIEW.get(s, "unknown")} for n, s in parsed["node_outcomes"].items()]
+                if not check["items"] and not _exec_outcomes(check["outcomes"]):
+                    continue
+                ev_s = _epoch_ms(event.get("started_at") or event["time"])
+                ev_e = _epoch_ms(event.get("ended_at") or event["time"])
+                v_exec = _exec_outcomes(check["outcomes"])
+                ev_call = event.get("tool_call_id")
+                if any(
+                    runs_out.get(t1_rid) and runs_out[t1_rid][0] == event["turn"]
+                    and not (ev_call and t1_origin.get("tool_call_id") and ev_call != t1_origin.get("tool_call_id"))
+                    and _exec_outcomes(runs_out[t1_rid][5]) == v_exec
+                    and (ev_s - 1000 <= _epoch_ms(runs_out[t1_rid][4] or runs_out[t1_rid][1])
+                         and _epoch_ms(runs_out[t1_rid][1]) <= ev_e + 1000)
+                    for t1_rid, t1_origin in plugin_sources.items()
+                ):
+                    continue
             for observed in check.get("items", []):
                 identity = observed["identity"]
                 candidates = unittest_names.get(identity, [])

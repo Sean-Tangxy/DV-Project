@@ -62,7 +62,23 @@
       const snapshot=state.evidenceMode==='source'?ReviewData.sourceStats(data,fullView,context):ReviewData.mapStats(data,fullView,context);
       for(const [key,file] of M.files)if(!snapshot.stats.has(key))snapshot.stats.set(key,{file,count:0});
       const groups=new Set([...snapshot.stats.values()].filter(entry=>M.data.sharedWorkspace||entry.count>0).map(entry=>entry.file.atlasGroup));
-      return {groups,stats:snapshot.stats,routes:snapshot.aggregate&&root.MapDepthFlow?root.MapDepthFlow.prepare(snapshot.aggregate.rows,snapshot.stats).routes:[]};
+      let turnFilePeak=1;
+      for(const turn of turnMap.values()){
+        if(!turn.runs.length)continue;
+        const perFile=new Map();
+        for(const run of turn.runs){
+          for(const item of run.items){
+            const seen=new Set([pathKey(item.file),...Object.keys(item.targets??{}).map(pathKey)]);
+            for(const k of seen){
+              if(!k)continue;
+              const next=(perFile.get(k)??0)+1;
+              perFile.set(k,next);
+              if(next>turnFilePeak)turnFilePeak=next;
+            }
+          }
+        }
+      }
+      return {groups,stats:snapshot.stats,turnFilePeak,routes:snapshot.aggregate&&root.MapDepthFlow?root.MapDepthFlow.prepare(snapshot.aggregate.rows,snapshot.stats).routes:[]};
     })();
   }
   function ctx(){return {M,state,scopeEdits,mapSignature:JSON.stringify([datasetKey,activeBundle?.activeSubdir??'',view]),render,selectFile,selectDepth,stopMapPlayback:stop,mapCutoffInfo:info,eventIndex,depthCeiling,mapCutoff:()=>info().index,mapDate:()=>time(view.clock),chronological,flatHistory};}
@@ -113,20 +129,29 @@
     view.turn=null;view.cumulative=false;
     manualTurn=null;stop();
     if(r.time<view.range[0]||r.time>view.range[1])view.range=[Math.min(view.range[0],r.time),Math.max(view.range[1],r.time)];
-    view.runIds=[id];if(!keepClaim)view.claim=null;view.clock=r.time;view.item=null;state.file=null;state.edge=null;state.selected=r.event;render();
+    view.runIds=[id];if(!keepClaim)view.claim=null;view.clock=r.time;view.item=null;state.edge=null;state.selected=r.event;render();
+  }
+  function selectCycle(ids){
+    const runs=(ids??[]).map(id=>data.runById.get(id)).filter(r=>r&&inSession(r));
+    if(!runs.length)return;
+    view.turn=null;view.cumulative=false;
+    manualTurn=null;stop();
+    const minT=Math.min(...runs.map(r=>r.time)),maxT=Math.max(...runs.map(r=>r.time));
+    if(minT<view.range[0]||maxT>view.range[1])view.range=[Math.min(view.range[0],minT),Math.max(view.range[1],maxT)];
+    view.runIds=runs.map(r=>r.id);view.claim=null;view.clock=maxT;view.item=null;state.edge=null;state.selected=runs.at(-1).event;render();
   }
   function selectClaim(id){
     const c=data.claims.find(c=>c.id===Number(id));if(!c||!inSession(c))return;
     view.turn=null;view.cumulative=false;
     manualTurn=null;stop();
     view.claim=c.id;view.runIds=c.candidates.filter(id=>data.runById.get(id)?.time<=c.time+2000&&ReviewData.inRange(data.runById.get(id),view));
-    view.clock=c.time;view.item=null;state.file=null;state.edge=null;render();
+    view.clock=c.time;view.item=null;state.edge=null;render();
   }
   function setRange(a,b){
     view.turn=null;view.cumulative=false;manualTurn=null;stop();
     view.range=[Math.max(data.min,Math.min(a,b)),Math.min(data.max,Math.max(a,b))];
     if(view.range[1]-view.range[0]<1000)view.range[1]=Math.min(data.max,view.range[0]+1000);
-    view.runIds=[];view.claim=null;view.clock=view.range[1];view.item=null;state.file=null;state.edge=null;render();
+    view.runIds=[];view.claim=null;view.clock=view.range[1];view.item=null;state.edge=null;render();
   }
   function active(){return ReviewData.aggregate(data,view,state.file);}
   function bindFiles(host){host.querySelectorAll('[data-pick-file]').forEach(el=>el.onclick=()=>selectFile(el.dataset.pickFile));}
@@ -177,7 +202,8 @@
     }
     state.session=view.session;mapSnapshot=null;renderScope=null;
     const scopeKey=[datasetKey,view.session,...view.range,view.turn,view.claim,...view.runIds].join('|');
-    if(depthScope!==scopeKey){depthScope=scopeKey;clearDepth();}
+    const contextKey=datasetKey+'|'+view.session;
+    if(depthScope!==contextKey){depthScope=contextKey;clearDepth();}
     $('scope-label').textContent=view.runIds.length===1&&data.runById.has(view.runIds[0])?runLabel(data.runById.get(view.runIds[0]))+' · '+time(view.clock):view.claim!=null?'声明 C'+String(view.claim+1).padStart(3,'0'):time(view.range[0])+' — '+time(view.range[1]);
     $('selection-label').textContent=state.file?M.files.get(state.file)?.path??state.file:view.item?view.item:'';
     $('unit-label').textContent='单位：'+units;
@@ -185,9 +211,13 @@
     const rangeZoomed=view.range[0]>data.min+1500||view.range[1]<data.max-1500;
     if(view.cumulative)filterParts.push('累积模式');
     if(view.claim!=null)filterParts.push('声明 C'+String(view.claim+1).padStart(2,'0'));
-    else if(!view.turn&&view.runIds.length===1&&data.runById.has(view.runIds[0]))filterParts.push(cycleLabel(view.runIds[0])??runLabel(data.runById.get(view.runIds[0])));
+    else if(!view.turn&&view.runIds.length>=1&&data.runById.has(view.runIds[0]))filterParts.push(cycleLabel(view.runIds[0])??runLabel(data.runById.get(view.runIds[0])));
     if(state.depthSelection?.kind==='island')filterParts.push(M.atlas.byGroup.get(state.depthSelection.key)?.label??state.depthSelection.key);
-    else if(state.depthSelection?.kind==='route')filterParts.push('航道筛选');
+    else if(state.depthSelection?.kind==='route'){
+      let rLabel='航道筛选';
+      try{const p=JSON.parse(state.depthSelection.key);if(Array.isArray(p)&&p.length===2)rLabel=(M.atlas.byGroup.get(p[0])?.label??p[0])+' → '+(p[1]==='unmapped'?'无目标映射':(M.atlas.byGroup.get(p[1])?.label??p[1]));}catch{}
+      filterParts.push(rLabel);
+    }
     if(state.file)filterParts.push((M.files.get(state.file)?.path??state.file).split('/').at(-1));
     else if(view.item)filterParts.push(short(view.item,24));
     if(rangeZoomed&&!filterParts.length)filterParts.push(time(view.range[0])+' – '+time(view.range[1]));
@@ -258,79 +288,112 @@
     if(end-start>=.999999)return 'M'+point(start)+' A'+radius+' '+radius+' 0 1 1 '+point(start+.5)+' A'+radius+' '+radius+' 0 1 1 '+point(end);
     return 'M'+point(start)+' A'+radius+' '+radius+' 0 '+(end-start>.5?1:0)+' 1 '+point(end);
   }
+  function runHasTests(run){
+    if(!Array.isArray(run?.items)||!run.items.length)return false;
+    const valid=run.items.filter(item=>Boolean(nodeOf(item)));
+    if(!valid.length)return false;
+    // Exclude synthetic unmapped command fallbacks (e.g. aborted pytest -> "pytest · 未定位文件")
+    if(run.unit==='check'&&valid.every(item=>item.file==='未定位文件'&&!Object.keys(item.targets??{}).length&&item.level==null))return false;
+    // Exclude runs with 0 passed and 0 failed/error (no actual pass/fail outcome)
+    const passed=valid.filter(item=>['pass','passed'].includes(item.result)).length;
+    const failures=valid.filter(failed).length;
+    return passed>0||failures>0;
+  }
+  function buildTurnCycles(turn,records){
+    const validRuns=turn.runs.filter(runHasTests);
+    return validRuns.map((run,idx)=>{
+      const prevTime=validRuns[idx-1]?.time??-Infinity;
+      const batch=records.filter(record=>record.time>prevTime&&record.time<=run.time);
+      return {index:idx+1,runs:[run],runIds:[run.id],edits:batch,startTime:prevTime,endTime:run.time};
+    });
+  }
   function ringModel(turn){
     if(turn.ringModel)return turn.ringModel;
+    const records=editRecords.filter(record=>record.turn===turn.key);
+    const cycles=turn.cycles??buildTurnCycles(turn,records);
     const nodes=new Map(),targets=new Map();
-    const maps=turn.runs.map(run=>{
+    const maps=cycles.map(cycle=>{
       const map=new Map();
-      for(const item of run.items){
-        const node=nodeOf(item);if(!node)continue;
-        nodes.set(node,item.file??node.split('::')[0]);
-        if(!targets.has(node))targets.set(node,new Set());
-        for(const path of [item.file,...Object.keys(item.targets??{})])targets.get(node).add(pathKey(path));
-        if(!map.has(node))map.set(node,[]);map.get(node).push(item);
+      for(const run of cycle.runs){
+        const runNodes=new Map();
+        for(const item of run.items){
+          const node=nodeOf(item);if(!node)continue;
+          nodes.set(node,item.file??node.split('::')[0]);
+          if(!targets.has(node))targets.set(node,new Set());
+          for(const path of [item.file,...Object.keys(item.targets??{})])targets.get(node).add(pathKey(path));
+          if(!runNodes.has(node))runNodes.set(node,[]);
+          runNodes.get(node).push(item);
+        }
+        // Later run in the same edit-free cycle supersedes earlier result for the same nodeid
+        for(const [node,items] of runNodes)map.set(node,items);
       }
       return map;
     });
     const ids=[...nodes.keys()].sort((a,b)=>nodes.get(a).localeCompare(nodes.get(b))||a.localeCompare(b));
-    // Reserve 28 degrees to the right of noon even when empty; identity slots stay fixed.
-    const origin=32/360,span=326/360,n=ids.length;
+    // Fill the full 360-degree ring cleanly; identity slots stay fixed across cycles.
+    const origin=0,span=1,n=ids.length;
     const slot=j=>[origin+span*j/n,origin+span*(j+1)/n];
-    const records=editRecords.filter(record=>record.turn===turn.key),mapped=new Set([...targets.values()].flatMap(set=>[...set]));
-    const k=turn.runs.length,step=19,outerR=Math.max(70,54+step*Math.max(0,k-1)+14),size=Math.ceil(2*(outerR+4)),center=size/2;
-    const windows=turn.runs.map((run,i)=>records.filter(record=>record.time>(turn.runs[i-1]?.time??-Infinity)&&record.time<=run.time));
+    const k=cycles.length,step=19,outerR=Math.max(70,54+step*Math.max(0,k-1)+14),size=Math.ceil(2*(outerR+4)),center=size/2;
     const arc=(radius,a,b)=>ringArc(radius,a,b);
     const editBand=(batch,radius,index)=>{
       const edits=aggregateEdits(batch);let svg='';
-      const draw=(selected,a,b)=>{
+      const draw=(selected,a,b,slotIdx)=>{
         if(!selected.length)return;
         const lines=selected.reduce((n,[,e])=>n+e.lines,0);
         const width=1.6+2.6*Math.min(1,Math.log1p(lines)/Math.log1p(120));
         const tip='第 '+(index+1)+' 次修改 · '+selected.map(([key,e])=>(M.files.get(key)?.path??key)+' (+'+e.added+'/-'+e.removed+')'+(!e.known?' · 行数未知':'')).join(' / ');
-        svg+='<path class="turn-edit-arc" d="'+arc(radius,a,b)+'" fill="none" stroke="#d97706" stroke-width="'+width+'"><title>'+E(tip)+' · 关联测试 '+E(ids.find((_,j)=>slot(j)[0]<=a&&slot(j)[1]>=b)??'')+'</title></path>';
+        svg+='<path class="turn-edit-arc" data-case="'+slotIdx+'" d="'+arc(radius,a,b)+'" fill="none" stroke="#d97706" stroke-width="'+width+'"><title>'+E(tip)+' · 关联测试 '+E(ids[slotIdx]??'')+'</title></path>';
       };
       for(let j=0;j<n;j++){
         const [a,b]=slot(j),gap=Math.min(.002,span/n*.12);
-        draw([...edits].filter(([key])=>targets.get(ids[j]).has(key)),a+gap,b-gap);
+        draw([...edits].filter(([key])=>targets.get(ids[j]).has(key)),a+gap,b-gap,j);
       }
       return svg;
     };
-    const rings=turn.runs.map((run,i)=>{
+    const rings=cycles.map((cycle,i)=>{
       const radius=54+step*i,map=maps[i],segments=[];
       for(let j=0;j<n;j++){
         const [a,b]=slot(j),items=map.get(ids[j])??[null],width=(b-a)/items.length,gap=Math.min(.002,width*.12);
         items.forEach((item,instance)=>{
           const start=a+instance*width+gap/2,end=a+(instance+1)*width-gap/2;
           segments.push('<path data-case="'+j+'" d="'+arc(radius,start,Math.max(start+.000001,end))+'" stroke="'+caseColor(item)+'"><title>'+E(ids[j])+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行')+'</title></path>');
-          if(failed(item))segments.push('<path class="turn-test-failure" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c8372d" stroke-width="1.8"><title>失败 · '+E(ids[j])+'</title></path>');
+          if(failed(item))segments.push('<path class="turn-test-failure" data-case="'+j+'" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c8372d" stroke-width="1.8"><title>失败 · '+E(ids[j])+'</title></path>');
         });
       }
-      const passed=run.reported?.passed??run.items.filter(item=>['pass','passed'].includes(item.result)).length;
-      const failures=(run.reported?.failed!=null||run.reported?.error!=null||run.reported?.errors!=null)?(run.reported.failed??0)+(run.reported.error??run.reported.errors??0):run.items.filter(failed).length;
-      const tip='循环 '+(i+1)+' · '+time(run.time)+' · '+passed+' passed / '+failures+' failed';
-      return {run,map,tip,svg:'<circle class="ring-track" cx="150" cy="150" r="'+radius+'"/>'+segments.join(''),editSVG:editBand(windows[i],radius-8.6,i),width:10};
+      const lastRun=cycle.runs.at(-1);
+      const mergedItems=[...map.values()].flat();
+      let passed=mergedItems.filter(item=>['pass','passed'].includes(item.result)).length;
+      let failures=mergedItems.filter(failed).length;
+      if(!mergedItems.length&&lastRun){
+        passed=lastRun.reported?.passed??0;
+        failures=(lastRun.reported?.failed??0)+(lastRun.reported?.error??lastRun.reported?.errors??0);
+      }
+      const mergeNote=cycle.runs.length>1?' · 合并 '+cycle.runs.length+' 次测试':'';
+      const tip='循环 '+(i+1)+' · '+time(cycle.endTime)+' · '+passed+' passed / '+failures+' failed'+mergeNote;
+      return {run:lastRun,runIds:cycle.runIds,cycle,map,tip,svg:'<circle class="ring-track" cx="150" cy="150" r="'+radius+'"/>'+segments.join(''),editSVG:editBand(cycle.edits,radius-8.6,i),width:10};
     });
     return turn.ringModel={ids,rings,slot,origin,span,size,center,trailing:''};
   }
   function concentricRings(turn){
-    const model=ringModel(turn),isolated=view.turn!==turn.key&&view.runIds.length===1?view.runIds[0]:null;
+    const model=ringModel(turn);
+    const isolatedIdx=view.turn!==turn.key&&view.runIds.length?model.rings.findIndex(r=>r.runIds.length===view.runIds.length&&r.runIds.every(id=>view.runIds.includes(id))):-1;
     const scale=Math.min(1,model.size/280);
     const centerR=+(36*scale).toFixed(2),titleFs=+(12*scale).toFixed(2),subFs=+(9.5*scale).toFixed(2);
     const titleY=+(150-2*scale).toFixed(2),subY=+(150+13*scale).toFixed(2),strokeW=+(1*scale).toFixed(2);
-    const metaText=turn.runs.length+' 次循环'+(model.ids.length?' · '+model.ids.length+' 测试':'');
+    const metaText=model.rings.length+' 次循环'+(model.ids.length?' · '+model.ids.length+' 测试':'');
     let svg='<section class="cycle-section"><div class="section-head-row"><h3>修改与测试循环</h3><span class="mirror-readout">'+metaText+'</span></div><div class="cycle-rings" style="--ring-size:'+model.size+'px"><svg id="turn-rings" viewBox="0 0 '+model.size+' '+model.size+'" role="group" aria-label="修改细带与测试圆环交替：内向外"><g transform="translate('+(model.center-150)+' '+(model.center-150)+')">';
-    for(const ring of model.rings){
-      const selected=isolated===ring.run.id;
-      svg+=ring.editSVG+'<g class="cycle-ring'+(isolated&&!selected?' is-muted':'')+'" role="button" tabindex="0" data-turn-run="'+E(ring.run.id)+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip)+'" fill="none" stroke-width="'+ring.width+'">'+ring.svg+'</g>';
-    }
-    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+!isolated+'"><circle cx="150" cy="150" r="'+centerR+'" style="stroke-width:'+strokeW+'"/><text x="150" y="'+titleY+'" style="font-size:'+titleFs+'px">'+(isolated?'循环 '+(turn.runs.findIndex(r=>r.id===isolated)+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="'+subY+'" style="font-size:'+subFs+'px">'+turn.runs.length+' 次循环</text></g></g></svg></div></section>';
+    model.rings.forEach((ring,i)=>{
+      const selected=isolatedIdx===i;
+      svg+=ring.editSVG+'<g class="cycle-ring'+(isolatedIdx>=0&&!selected?' is-muted':'')+'" role="button" tabindex="0" data-turn-run="'+E(ring.run.id)+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip)+'" fill="none" stroke-width="'+ring.width+'">'+ring.svg+'</g>';
+    });
+    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+(isolatedIdx<0)+'"><circle cx="150" cy="150" r="'+centerR+'" style="stroke-width:'+strokeW+'"/><text x="150" y="'+titleY+'" style="font-size:'+titleFs+'px">'+(isolatedIdx>=0?'循环 '+(isolatedIdx+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="'+subY+'" style="font-size:'+subFs+'px">'+model.rings.length+' 次循环</text></g></g></svg></div></section>';
     return svg;
   }
   function bindRings(host,turn){
     const model=ringModel(turn);
     host.querySelectorAll('[data-turn-run]').forEach((element,i)=>{
       const ring=model.rings[i];
-      element.onclick=()=>{hideTip();if(view.turn!==turn.key&&view.runIds.length===1&&view.runIds[0]===ring.run.id)selectTurn(turn.key);else selectRun(ring.run.id);};
+      element.onclick=()=>{hideTip();const same=view.turn!==turn.key&&view.runIds.length===ring.runIds.length&&ring.runIds.every(id=>view.runIds.includes(id));if(same)selectTurn(turn.key);else selectCycle(ring.runIds);};
       element.onmousemove=event=>{
         let node=null;
         const segment=event.target.closest('[data-case]');
@@ -346,6 +409,16 @@
       element.onmouseleave=hideTip;element.onfocus=event=>showTip(event,ring.tip);element.onblur=hideTip;
     });
     host.querySelector('[data-turn-all]').onclick=()=>{hideTip();selectTurn(turn.key);};
+    const matcher=selectionMatcher();
+    if(matcher.active){
+      const matchedSlots=new Set();
+      model.ids.forEach((id,j)=>{
+        if(model.rings.some(r=>(r.map.get(id)??[]).some(matcher.matchItem)))matchedSlots.add(j);
+      });
+      host.querySelectorAll('#turn-rings [data-case]').forEach(el=>{
+        el.classList.toggle('is-dimmed',!matchedSlots.has(Number(el.dataset.case)));
+      });
+    }
     bindFiles(host);
   }
 
@@ -431,7 +504,7 @@
     stop();manualTurn=key;view.turn=key;view.cumulative=false;
     view.runIds=turn.runs.map(r=>r.id);view.claim=null;view.item=null;view.level=null;view.basis=null;
     view.range=[Math.min(view.range[0],turn.start),Math.max(view.range[1],turn.end)];
-    view.clock=turn.end;state.file=null;state.edge=null;state.selected=null;state.run=null;
+    view.clock=turn.end;state.edge=null;state.selected=null;state.run=null;
     render();
   }
 
@@ -443,6 +516,43 @@
     chip.type='button';
     chip.className='file-chip';chip.textContent=path+' ×';chip.title='取消选择 '+path;
     chip.onclick=()=>$('clear-file').click();host.replaceChildren(chip);
+  }
+
+  function selectionMatcher(){
+    if(state.file){
+      const target=state.file;
+      return {
+        active:true,
+        matchFile:k=>k===target,
+        matchItem:item=>ReviewData.matchesFile(item,target)
+      };
+    }
+    if(state.depthSelection?.kind==='island'){
+      const groupKey=state.depthSelection.key;
+      return {
+        active:true,
+        matchFile:k=>M.files.get(k)?.atlasGroup===groupKey,
+        matchItem:item=>M.files.get(pathKey(item.file))?.atlasGroup===groupKey||Object.keys(item.targets??{}).some(p=>M.files.get(pathKey(p))?.atlasGroup===groupKey)
+      };
+    }
+    if(state.depthSelection?.kind==='route'){
+      let pair=null;
+      try{pair=JSON.parse(state.depthSelection.key);}catch{}
+      if(Array.isArray(pair)&&pair.length===2){
+        const [fromGroup,toGroup]=pair;
+        return {
+          active:true,
+          matchFile:k=>{const g=M.files.get(k)?.atlasGroup;return g===fromGroup||g===toGroup;},
+          matchItem:item=>{
+            if(M.files.get(pathKey(item.file))?.atlasGroup!==fromGroup)return false;
+            const targets=Object.keys(item.targets??{});
+            if(toGroup==='unmapped')return !targets.some(p=>M.files.get(pathKey(p))?.side==='product');
+            return targets.some(p=>M.files.get(pathKey(p))?.atlasGroup===toGroup);
+          }
+        };
+      }
+    }
+    return {active:false,matchFile:()=>false,matchItem:()=>false};
   }
 
   function renderTimeline(){
@@ -483,7 +593,7 @@
     if(timelineBase?.key!==key){
       const runs=ReviewData.scoped(data,view);
       let svg='<svg viewBox="0 0 '+w+' 60" role="group" aria-label="按对话轮次均匀分布的测试循环与文件修改时间轴"><defs><clipPath id="timeline-clip"><rect x="'+(left-5)+'" y="0" width="'+(span+10)+'" height="60"/></clipPath></defs>';
-      svg+='<g clip-path="url(#timeline-clip)"><rect id="time-turn-band" y="4" height="44" fill="rgba(29,78,216,0.06)" rx="2" visibility="hidden"/></g>';
+      svg+='<g clip-path="url(#timeline-clip)"><rect id="time-turn-band" y="4" height="44" fill="rgba(29,78,216,0.06)" rx="2" visibility="hidden"/><g id="time-selection-bands"></g></g>';
       [16,38].forEach((y,i)=>{svg+='<text x="2" y="'+(y+3.5)+'" class="chart-subtitle">'+['测试循环','文件修改'][i]+'</text><path d="M'+left+' '+y+'H'+(w-right)+'" stroke="#e5e0d5"/>';});
       if(N){
         const visStart=Math.max(0,Math.floor(uA)),visEnd=Math.min(N-1,Math.ceil(uB)-1),visCount=Math.max(1,visEnd-visStart+1);
@@ -500,15 +610,23 @@
       }
       svg+='<g clip-path="url(#timeline-clip)"><g id="time-runs">';
       for(const r of runs){const x=scale(r.time);svg+='<circle class="time-event" role="button" tabindex="0" data-time-run="'+E(r.id)+'" cx="'+x+'" cy="16" r="2.8" fill="#8faac6"><title>'+E(cycleLabel(r.id)??runLabel(r))+' · '+runLabel(r)+' · '+time(r.time)+' · '+r.items.length+' 实例</title></circle>';}
-      svg+='</g>';
-      for(const e of M.events){const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);svg+='<path d="M'+x+' '+(test?31:38)+'v6" stroke="'+(test?'#567da8':'#c85a32')+'" stroke-width="1.2" opacity=".78"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';}
-      svg+='<path id="time-cursor" stroke="#1d4ed8" stroke-width="1.2" opacity=".65"/></g></svg>';
+      svg+='</g><g id="time-edits">';
+      const editMeta=[];
+      for(const e of M.events){
+        const t=Date.parse(e.time);if(t<a||t>b||!e.files.length||(view.session!=='all'&&e.session!==view.session))continue;
+        const test=e.files.some(f=>TestEvidence.testPath(f.path)),x=scale(t);
+        const idx=editMeta.length;
+        editMeta.push({keys:e.files.map(f=>pathKey(f.path)),test,turn:turnKey(e)});
+        svg+='<path class="time-edit-tick" data-edit-idx="'+idx+'" d="M'+x+' '+(test?31:38)+'v6" stroke="'+(test?'#567da8':'#c85a32')+'" stroke-width="1.2" opacity=".78"><title>'+time(t)+' · '+E(e.files.map(f=>f.path).join(', '))+'</title></path>';
+      }
+      svg+='</g><path id="time-cursor" stroke="#1d4ed8" stroke-width="1.2" opacity=".65"/></g></svg>';
       const host=$('timeline');host.innerHTML=svg;
       host.onclick=e=>{
         const run=e.target.closest('[data-time-run]'),turnTick=e.target.closest('[data-time-turn]');
         if(run)selectRun(run.dataset.timeRun);else if(turnTick)selectTurn(turnTick.dataset.timeTurn);
       };
-      timelineBase={key,runs,segs,uA,uSpan,left,span,runNodes:new Map([...host.querySelectorAll('[data-time-run]')].map(el=>[el.dataset.timeRun,el])),selected:new Set()};
+      const editNodes=[...host.querySelectorAll('[data-edit-idx]')].map(el=>({el,...editMeta[Number(el.dataset.editIdx)]}));
+      timelineBase={key,runs,segs,uA,uSpan,left,span,runNodes:new Map([...host.querySelectorAll('[data-time-run]')].map(el=>[el.dataset.timeRun,el])),editNodes,selected:new Set()};
       const bins=Array(100).fill(0);
       for(const r of data.runs)if(view.session==='all'||r.session===view.session)bins[Math.min(99,Math.max(0,Math.floor(toU(r.time)/uMax*100)))]++;
       const max=Math.max(1,...bins),xa=left+uA/uMax*span,xb=left+uB/uMax*span;
@@ -520,7 +638,7 @@
       overview.onpointerup=e=>{if(drag==null)return;const start=drag;drag=null;const end=positionU(e);if(Math.abs(end-start)>uMax/200)setRange(fromU(Math.min(start,end)),fromU(Math.max(start,end)));};
       overview.onpointercancel=()=>{drag=null;};overview.ondblclick=()=>setRange(data.min,data.max);
     }
-    const base=timelineBase,selected=new Set(view.runIds);
+    const base=timelineBase,selected=new Set(view.runIds),matcher=selectionMatcher();
     const band=$('time-turn-band');
     if(band){
       const activeSeg=base.segs?.find(g=>g.turn.key===view.turn);
@@ -529,10 +647,70 @@
         band.setAttribute('x',bx);band.setAttribute('width',Math.max(2,bw));band.setAttribute('visibility','visible');
       }else band.setAttribute('visibility','hidden');
     }
-    for(const id of new Set([...base.selected,...selected])){
-      if(base.selected.has(id)===selected.has(id))continue;
-      const node=base.runNodes.get(id);if(!node)continue;const isActive=selected.has(id);
-      node.setAttribute('r',isActive?'4.4':'2.8');node.setAttribute('fill',isActive?'#1d4ed8':'#8faac6');if(isActive)node.parentNode.append(node);
+    const turnState=new Map();
+    for(const r of base.runs){
+      const node=base.runNodes.get(r.id);if(!node)continue;
+      const isActive=selected.has(r.id);
+      if(!matcher.active){
+        node.setAttribute('r',isActive?'4.4':'2.8');
+        node.setAttribute('fill',isActive?'#1d4ed8':'#8faac6');
+        node.setAttribute('opacity','1');
+        if(isActive)node.parentNode.append(node);
+      }else{
+        const matchedItems=r.items.filter(matcher.matchItem);
+        const hit=matchedItems.length>0;
+        const hasFail=hit&&matchedItems.some(failed);
+        const maxLvl=hit?matchedItems.reduce((mx,it)=>Math.max(mx,it.level??-1),-1):-1;
+        if(hit){
+          const tkey=runTurn(r),st=turnState.get(tkey)??{edited:false,tested:false,failed:false};
+          st.tested=true;st.failed||=hasFail;turnState.set(tkey,st);
+          node.setAttribute('r',isActive?'4.6':'3.6');
+          node.setAttribute('fill',hasFail?'#c8372d':isActive?'#1d4ed8':(maxLvl>=0?depthPalette.colors[maxLvl]:'#567da8'));
+          node.setAttribute('opacity','1');
+          node.parentNode.append(node);
+        }else{
+          node.setAttribute('r',isActive?'3.8':'2.4');
+          node.setAttribute('fill',isActive?'#1d4ed8':'#8faac6');
+          node.setAttribute('opacity',isActive?'0.45':'0.16');
+        }
+      }
+    }
+    for(const entry of base.editNodes??[]){
+      if(!matcher.active){
+        entry.el.setAttribute('stroke',entry.test?'#567da8':'#c85a32');
+        entry.el.setAttribute('stroke-width','1.2');
+        entry.el.setAttribute('opacity','0.78');
+      }else{
+        const hit=entry.keys.some(matcher.matchFile);
+        if(hit){
+          const st=turnState.get(entry.turn)??{edited:false,tested:false,failed:false};
+          st.edited=true;turnState.set(entry.turn,st);
+          entry.el.setAttribute('stroke','#d97706');
+          entry.el.setAttribute('stroke-width','2');
+          entry.el.setAttribute('opacity','1');
+          entry.el.parentNode.append(entry.el);
+        }else{
+          entry.el.setAttribute('stroke',entry.test?'#567da8':'#c85a32');
+          entry.el.setAttribute('stroke-width','1.2');
+          entry.el.setAttribute('opacity','0.14');
+        }
+      }
+    }
+    const selBands=$('time-selection-bands');
+    if(selBands){
+      if(!matcher.active||!base.segs?.length){
+        selBands.innerHTML='';
+      }else{
+        const bw=Math.max(2,base.span/base.uSpan);
+        selBands.innerHTML=base.segs.map(seg=>{
+          const st=turnState.get(seg.turn.key);
+          if(!st)return '';
+          const bx=base.left+(seg.i-base.uA)/base.uSpan*base.span;
+          const color=st.failed?'#c8372d':st.edited?'#d97706':'#567da8';
+          const desc=[st.edited?'有修改':'',st.tested?'有测试':'',st.failed?'含失败':''].filter(Boolean).join(' · ');
+          return '<rect class="time-selection-band" data-time-turn="'+E(seg.turn.key)+'" x="'+bx+'" y="45" width="'+bw+'" height="3" rx="1" fill="'+color+'"><title>'+E(seg.label)+' · '+desc+'（点击跳转）</title></rect>';
+        }).join('');
+      }
     }
     base.selected=selected;
     const cursor=scale(view.clock);$('time-cursor').setAttribute('d','M'+cursor+' 4V48');
@@ -680,19 +858,105 @@
       }).join('')+'</div>'
     ).join('');
   }
-  function renderSourceCode(text,startLine=1,{highlightAssert=false}={}){
-    if(!text)return '<div class="ev-empty">暂无测试源码快照</div>';
+  const DEPTH_KEYWORD_PATTERNS={
+    4:/\b(?:playwright|selenium|pyautogui|pywebview|cypress|puppeteer|qtbot)\b|\b(?:page|browser|context|driver|webview|pilot)\.(?:goto|click|locator|get_by_\w+|find_elements?|new_page|newPage|wait_for_selector)\b/g,
+    3:/\b(?:sqlite3|psycopg2?|asyncpg|pymysql|sqlalchemy|redis|pymongo|httpx|requests|aiohttp|TestClient|AsyncClient|ThreadingHTTPServer|HTTPServer|create_engine|UnityEngine|Godot|SceneTree|EditorSceneManager|SceneManager|PlayModeTest|UnityTest|RunSimulator|Headless|Sts2Headless)\b|\.(?:start|action|load_save|import_combat_snapshot|restore_combat_snapshot|LoadScene|OpenScene|Instantiate|execute_action|execute_transaction)\b/g,
+    2:/\b(?:monkeypatch|MagicMock|AsyncMock|NonCallableMock|PropertyMock|MockTransport|mocker|respx_mock|httpx_mock|requests_mock|httpretty|freezegun|fakeredis|mongomock|CliRunner)\b|\bmock\.patch\b|\bunittest\.mock\b|\b(?:Fake|Stub|Dummy|Mock|Spy)[A-Z_a-z0-9]*\b|\bsubprocess\.(?:Popen|run|check_output|check_call)\b|\bproc\.stdin\b/g,
+    1:/\bassert\b|\bpytest\.raises\b|\bself\.assert\w*\b|\bexpect(?=\s*\()|\bAssert\.\w+\b/g,
+    0:/\b(?:read_text|read_bytes|readFileSync|ReadAllText|getsource|iter_child_nodes|get_instructions)\b|\bast\.parse\b/g
+  };
+  const ASSERT_KW_PATTERN=/\bassert\b|\bpytest\.raises\b|\bself\.assert\w*\b|\bexpect(?=\s*\()|\bAssert\.\w+\b/g;
+  function highlightCodeLine(line,level){
+    const matches=[];
+    const collect=(re,isAssert)=>{
+      if(!re)return;
+      re.lastIndex=0;
+      let m;
+      while((m=re.exec(line))!==null){
+        if(!m[0])break;
+        matches.push({start:m.index,end:m.index+m[0].length,text:m[0],isAssert});
+      }
+    };
+    const isComment=/^\s*(?:#|\/\/)/.test(line);
+    if(!isComment){
+      if(level!=null&&DEPTH_KEYWORD_PATTERNS[level])collect(DEPTH_KEYWORD_PATTERNS[level],level===1);
+      if(level!==1)collect(ASSERT_KW_PATTERN,true);
+    }
+    if(!matches.length)return {html:E(line),hasDepth:false,hasAssert:false,keywords:[]};
+    matches.sort((a,b)=>a.start-b.start||(b.end-b.start)-(a.end-a.start));
+    const merged=[];
+    for(const m of matches){
+      if(!merged.length||m.start>=merged.at(-1).end)merged.push(m);
+    }
+    let out='',pos=0,hasDepth=false,hasAssert=false;
+    const keywords=[];
+    for(const m of merged){
+      if(m.start>pos)out+=E(line.slice(pos,m.start));
+      out+='<mark class="code-kw'+(m.isAssert?' is-assert-kw':'')+'">'+E(m.text)+'</mark>';
+      if(m.isAssert)hasAssert=true;else hasDepth=true;
+      keywords.push(m.text);
+      pos=m.end;
+    }
+    if(pos<line.length)out+=E(line.slice(pos));
+    return {html:out,hasDepth,hasAssert,keywords};
+  }
+  function renderSourceCode(text,startLine=1,{highlightAssert=false,depthLevel=null}={}){
+    if(!text)return {html:'<div class="ev-empty">暂无测试源码快照</div>',keywords:[]};
     const lines=text.split(/\r?\n/);
-    return '<div class="code-view">'+lines.map((line,i)=>{
-      const isAssert=highlightAssert&&/^\s*(assert\b|pytest\.raises|self\.assert|expect\()/.test(line);
-      return '<div class="code-line'+(isAssert?' is-assert':'')+'"><span class="code-gutter">'+(startLine+i)+'</span><span class="code-text">'+E(line)+'</span></div>';
+    const found=[];
+    const html='<div class="code-view">'+lines.map((line,i)=>{
+      const res=highlightAssert?highlightCodeLine(line,depthLevel):{html:E(line),hasDepth:false,hasAssert:false,keywords:[]};
+      for(const kw of res.keywords)found.push(kw);
+      const cls=res.hasDepth?' is-depth-hit':res.hasAssert?' is-assert':'';
+      return '<div class="code-line'+cls+'"><span class="code-gutter">'+(startLine+i)+'</span><span class="code-text">'+res.html+'</span></div>';
     }).join('')+'</div>';
+    return {html,keywords:[...new Set(found)]};
+  }
+  function extractFailureProof(run,item){
+    if(!failed(item))return '';
+    if(run.check?.proof)return String(run.check.proof).trim();
+    if(run.proof)return String(run.proof).trim();
+    const ev=run.event?M.byId.get(run.event):null;
+    const rawOut=ev?VerificationModel.text(ev.output):'';
+    if(rawOut){
+      const fnName=String(item.identity||'').split('::').at(-1)?.split('[')[0]?.trim();
+      const lines=rawOut.split(/\r?\n/);
+      if(fnName){
+        const headIdx=lines.findIndex(l=>l.includes('___')&&l.includes(fnName));
+        if(headIdx>=0){
+          const endIdx=lines.findIndex((l,idx)=>idx>headIdx&&(/^_{5,}\s/.test(l)||/^={5,}\s/.test(l)));
+          return lines.slice(headIdx,endIdx>headIdx?Math.min(endIdx,headIdx+24):headIdx+24).join('\n').trim();
+        }
+        const failIdx=lines.findIndex(l=>l.includes(fnName)&&(/FAILED|ERROR|AssertionError|E\s+assert/i.test(l)));
+        if(failIdx>=0){
+          const from=Math.max(0,failIdx-2),to=Math.min(lines.length,failIdx+16);
+          return lines.slice(from,to).join('\n').trim();
+        }
+      }
+      const fallback=lines.filter(l=>/FAILED|ERROR|AssertionError|^\s*E\s+/.test(l)).slice(0,12).join('\n').trim();
+      if(fallback)return fallback;
+    }
+    const passed=run.reported?.passed,failedCnt=(run.reported?.failed??0)+(run.reported?.error??run.reported?.errors??0);
+    const statsText=passed!=null||failedCnt?`运行汇总：${passed??0} passed / ${failedCnt} failed`:'';
+    return ['测试结果：'+(resultNames[item.result]??item.result),statsText,'证据来源：'+(tierNames[item.tier]??item.tier)+'（当前数据包未附带完整失败堆栈）'].filter(Boolean).join(' · ');
   }
   function testShortName(item){
     const parts=String(item.identity||'').split('::');
     return parts.length>1?parts.slice(1).join('::'):(item.identity||item.file);
   }
-  function openEvidenceModal(filePath,row,initialIndex=null){
+  function collectProductTargetPatches(testEntries){
+    const targetKeys=[...new Set((testEntries??[]).flatMap(t=>Object.keys(t?.item?.targets??{}).map(pathKey)).filter(k=>k&&M.files.get(k)?.side==='product'))];
+    const editedKeys=targetKeys.filter(k=>scopeEdits.has(k));
+    const keys=editedKeys.length?editedKeys:targetKeys;
+    const multi=keys.length>1;
+    const patches=keys.flatMap(k=>{
+      const pName=M.files.get(k)?.path??k;
+      return couplingSymbols(k).flatMap(s=>s.patches??[]).filter(p=>p.lines?.length).map(p=>({...p,date:multi?(pName+' · '+(p.date||'')):(pName+(p.date?' · '+p.date:''))}));
+    });
+    const primaryPath=editedKeys.length?(M.files.get(editedKeys[0])?.path??editedKeys[0]):(keys.length?(M.files.get(keys[0])?.path??keys[0]):null);
+    return {patches,primaryPath};
+  }
+  function openEvidenceModal(filePath,row,initialIndex=null,{isTestSide=false,altPatches=null,leftTitle=null,rightTitle=null}={}){
     const modal=$('evidence-modal');
     if(!modal)return;
     const tests=row.tests??[];
@@ -703,30 +967,45 @@
       activeIdx=tests.reduce((best,t,i)=>((t.item.level??-1)>(tests[best].item.level??-1)?i:best),0);
     }
     let showFullFile=false;
+    const primaryPatches=(row.patches??[]).filter(p=>p.lines?.length);
+    const secondaryPatches=(altPatches??[]).filter(p=>p.lines?.length);
+    const hasLeftToggle=Boolean(isTestSide&&primaryPatches.length&&secondaryPatches.length);
+    let leftMode='primary';
     const diffBadge=row.added||row.removed?'<span class="ev-badge is-edit">+'+row.added+' / -'+row.removed+'</span>':'';
     const failBadge=failCount?'<span class="ev-badge is-fail">'+failCount+' 失败</span>':'';
-    const testBadge='<span class="ev-badge">'+tests.length+' 测试</span>';
+    const testBadge='<span class="ev-badge">'+tests.length+(isTestSide?' 执行':' 测试')+'</span>';
+    const lHeading=leftTitle||(isTestSide?'测试代码改动':'代码改动');
+    const rHeading=rightTitle||(isTestSide?'测试源码':'关联测试');
     modal.innerHTML='<div class="ev-modal-head"><div class="ev-modal-title-group"><span class="ev-modal-symbol" title="'+E(row.name)+'">'+E(row.name)+'</span><span class="ev-modal-path" title="'+E(filePath)+'">'+E(filePath)+'</span></div><div class="ev-modal-badges">'+diffBadge+failBadge+testBadge+'</div><button type="button" class="btn" id="ev-modal-close">关闭</button></div>'+
       '<div class="ev-modal-body">'+
-        '<section class="ev-pane"><div class="ev-pane-head"><h3>代码改动</h3><span class="meta-mono">'+(row.patches?.filter(p=>p.lines?.length).length?row.patches.filter(p=>p.lines?.length).length+' 次修改':'无改动')+'</span></div><div class="ev-code-scroll">'+renderDiffCode(row.patches)+'</div></section>'+
-        '<section class="ev-pane"><div class="ev-pane-head"><h3>关联测试</h3><button type="button" class="btn btn-sm" id="ev-toggle-full" hidden>查看完整文件</button></div>'+
+        '<section class="ev-pane"><div class="ev-pane-head"><h3 id="ev-left-heading">'+E(lHeading)+'</h3>'+(hasLeftToggle?'<div class="seg-group"><button type="button" data-ev-left="primary" aria-pressed="true">被测改动</button><button type="button" data-ev-left="secondary" aria-pressed="false">测试改动</button></div>':'<span class="meta-mono" id="ev-left-meta">'+(primaryPatches.length?primaryPatches.length+' 次修改':'无改动')+'</span>')+'</div><div class="ev-code-scroll" id="ev-left-code">'+renderDiffCode(primaryPatches)+'</div></section>'+
+        '<section class="ev-pane"><div class="ev-pane-head"><h3>'+E(rHeading)+'</h3><button type="button" class="btn btn-sm" id="ev-toggle-full" hidden>查看完整文件</button></div>'+
           (tests.length?'<div class="ev-test-tabs">'+tests.map((t,i)=>{
             const isFail=failed(t.item),dotColor=isFail?'#c8372d':depthPalette.colors[t.item.level??5];
             return '<button type="button" class="ev-test-tab'+(isFail?' is-failed':'')+'" data-ev-tab="'+i+'" aria-pressed="'+(i===activeIdx)+'"><i style="background:'+dotColor+'"></i>'+E(short(testShortName(t.item),28))+'</button>';
-          }).join('')+'</div><div class="ev-test-subbar"><span class="ev-test-subbar-info" id="ev-test-info"></span></div><div class="ev-fail-proof" id="ev-fail-proof" hidden></div><div class="ev-code-scroll" id="ev-test-code"></div>':'<div class="ev-code-scroll"><div class="ev-empty">当前范围无关联测试</div></div>')+
+          }).join('')+'</div><div class="ev-test-subbar"><span class="ev-test-subbar-info" id="ev-test-info"></span><span class="ev-depth-basis" id="ev-depth-basis" hidden></span></div><div class="ev-fail-proof" id="ev-fail-proof" hidden></div><div class="ev-code-scroll" id="ev-test-code"></div>':'<div class="ev-code-scroll"><div class="ev-empty">当前范围无关联测试</div></div>')+
         '</section></div>';
     modal.querySelector('#ev-modal-close').onclick=()=>modal.close();
     modal.onclick=e=>{if(e.target===modal)modal.close();};
+    if(hasLeftToggle){
+      modal.querySelectorAll('[data-ev-left]').forEach(btn=>btn.onclick=()=>{
+        leftMode=btn.dataset.evLeft;
+        modal.querySelectorAll('[data-ev-left]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.evLeft===leftMode)));
+        const h=modal.querySelector('#ev-left-heading');if(h)h.textContent=leftMode==='primary'?'被测项目改动':'测试代码改动';
+        const c=modal.querySelector('#ev-left-code');if(c)c.innerHTML=renderDiffCode(leftMode==='primary'?primaryPatches:secondaryPatches);
+      });
+    }
     const renderActiveTest=()=>{
       if(!tests.length)return;
       const {run,item}=tests[activeIdx];
       modal.querySelectorAll('[data-ev-tab]').forEach(btn=>btn.setAttribute('aria-pressed',String(Number(btn.dataset.evTab)===activeIdx)));
       const depthName=depthPalette.names[item.level??5]??'未知';
-      const infoText=[item.identity,cycleLabel(run.id)??runLabel(run),depthName,resultNames[item.result]??item.result].filter(Boolean).join(' · ');
-      const infoEl=modal.querySelector('#ev-test-info');if(infoEl){infoEl.textContent=infoText;infoEl.title=infoText;}
+      const depthColor=depthPalette.colors[item.level??5]??'#dfd9cc';
+      const infoText=[cycleLabel(run.id)??runLabel(run),resultNames[item.result]??item.result,item.file].filter(Boolean).join(' · ');
+      const infoEl=modal.querySelector('#ev-test-info');if(infoEl){infoEl.textContent=infoText;infoEl.title=item.identity+' · '+infoText;}
       const proofEl=modal.querySelector('#ev-fail-proof');
       if(proofEl){
-        const proof=failed(item)&&run.check?.proof?run.check.proof:'';
+        const proof=extractFailureProof(run,item);
         proofEl.hidden=!proof;
         proofEl.textContent=proof;
       }
@@ -739,9 +1018,19 @@
       }
       const codeHost=modal.querySelector('#ev-test-code');
       if(codeHost){
-        if(!source?.text)codeHost.innerHTML='<div class="ev-empty">暂无测试源码快照</div>';
-        else if(showFullFile||!snippet)codeHost.innerHTML=renderSourceCode(source.text,1,{highlightAssert:true});
-        else codeHost.innerHTML=renderSourceCode(snippet.text,snippet.startLine,{highlightAssert:true});
+        if(!source?.text){codeHost.innerHTML='<div class="ev-empty">暂无测试源码快照</div>';}
+        else{
+          const rendered=showFullFile||!snippet
+            ?renderSourceCode(source.text,1,{highlightAssert:true,depthLevel:item.level})
+            :renderSourceCode(snippet.text,snippet.startLine,{highlightAssert:true,depthLevel:item.level});
+          codeHost.innerHTML=rendered.html;
+        }
+      }
+      const basisEl=modal.querySelector('#ev-depth-basis');
+      if(basisEl){
+        basisEl.hidden=false;
+        basisEl.innerHTML='<i style="background:'+depthColor+'"></i>'+E(depthName);
+        basisEl.title='测试深度：'+depthName;
       }
     };
     modal.querySelectorAll('[data-ev-tab]').forEach(btn=>btn.onclick=()=>{activeIdx=Number(btn.dataset.evTab);showFullFile=false;renderActiveTest();});
@@ -763,59 +1052,92 @@
   }
   function renderDetail(){
     const island=state.depthSelection?.kind==='island'?M.atlas.byGroup.get(state.depthSelection.key):null;
-    const level=state.file?3:island?2:1;
+    let routePair=null;
+    if(!state.file&&!island&&state.depthSelection?.kind==='route'){
+      try{const p=JSON.parse(state.depthSelection.key);if(Array.isArray(p)&&p.length===2)routePair=p;}catch{}
+    }
+    const level=state.file?3:(island||routePair)?2:1;
     const visible=[...(mapSnapshot?.stats.keys()??[])];
-    const keys=state.file?[state.file]:visible.filter(key=>!island||M.files.get(key)?.atlasGroup===island.name);
-    let rows=level===3?couplingSymbols(state.file).filter(row=>row.edited||row.tests.length):keys.map(couplingFile).filter(row=>row.edited||row.tests.length);
+    const fileMissingInTurn=Boolean(state.file&&!mapSnapshot?.stats.has(state.file));
+    const routeTests=routePair?uniqueRows((renderScope?.filtered??[]).filter(row=>{
+      if(M.files.get(pathKey(row.item.file))?.atlasGroup!==routePair[0])return false;
+      const targets=Object.keys(row.item.targets??{});
+      if(routePair[1]==='unmapped')return !targets.some(p=>M.files.get(pathKey(p))?.side==='product');
+      return targets.some(p=>M.files.get(pathKey(p))?.atlasGroup===routePair[1]);
+    })):null;
+    const keys=state.file?[state.file]:routePair
+      ?visible.filter(key=>{const g=M.files.get(key)?.atlasGroup;return g===routePair[0]||g===routePair[1];})
+      :visible.filter(key=>!island||M.files.get(key)?.atlasGroup===island.name);
+    const couplingFileScoped=key=>{
+      if(!routeTests)return couplingFile(key);
+      const file=M.files.get(key),edit=scopeEdits.get(key);
+      const matched=routeTests.filter(row=>ReviewData.matchesFile(row.item,key));
+      return {key,name:file?.path??key,kind:'file',edited:!!edit,added:edit?.added??0,removed:edit?.removed??0,lines:edit?.lines??0,known:edit?.known??true,tests:uniqueRows(matched)};
+    };
+    let rows=level===3?(fileMissingInTurn?[]:couplingSymbols(state.file).filter(row=>row.edited||row.tests.length)):keys.map(couplingFileScoped).filter(row=>row.edited||row.tests.length);
+    const isTestSide=state.file?M.files.get(state.file)?.side==='test':Boolean(island&&island.side==='test');
+    const isAddedRisk=row=>row.edited&&!row.tests.length&&(isTestSide||row.added>0||!row.known);
     if(level===1){
       const islands=new Map();
       for(const row of rows){
         const group=M.files.get(row.key)?.atlasGroup;if(!group)continue;
         if(!islands.has(group))islands.set(group,{key:group,name:M.atlas.byGroup.get(group)?.label??group,kind:'island',edited:false,added:0,removed:0,lines:0,known:true,tests:[]});
         const entry=islands.get(group);entry.edited||=row.edited;entry.added+=row.added;entry.removed+=row.removed;entry.lines+=row.lines;entry.known&&=row.known;entry.tests.push(...row.tests);
-        entry.risk||=row.edited&&!row.tests.length;
+        entry.risk||=M.files.get(row.key)?.side==='product'&&row.edited&&!row.tests.length&&(row.added>0||!row.known);
       }
       rows=[...islands.values()].map(row=>({...row,tests:uniqueRows(row.tests)}));
     }
-    const status=row=>row.risk?'unverified':statusOf(row);
+    const status=row=>row.risk?'unverified':(isAddedRisk(row)?'unverified':(row.edited?'verified':'regression'));
     if(level!==3){
-      rows.sort((a,b)=>({unverified:0,verified:1,regression:2}[status(a)]-({unverified:0,verified:1,regression:2}[status(b)]))||b.lines-a.lines||a.name.localeCompare(b.name));
+      rows.sort((a,b)=>({unverified:0,verified:1,regression:2}[status(a)]-({unverified:0,verified:1,regression:2}[status(b)]))||b.added-a.added||b.lines-a.lines||a.name.localeCompare(b.name));
     }
-    const units=level===3?rows:keys.filter(key=>M.files.get(key)?.side==='product').map(couplingFile);
-    const edited=units.filter(row=>row.edited),verified=edited.filter(row=>row.tests.length),risk=edited.length-verified.length;
-    const tests=uniqueRows(keys.flatMap(key=>couplingFile(key).tests)),bins=binsOf(tests);
+    const units=level===3?rows:keys.filter(key=>M.files.get(key)?.side===(isTestSide?'test':'product')).map(couplingFileScoped);
+    const edited=units.filter(row=>row.edited),verified=edited.filter(row=>row.tests.length),risk=edited.filter(isAddedRisk).length;
+    const tests=routeTests??uniqueRows(keys.flatMap(key=>couplingFile(key).tests)),bins=binsOf(tests);
     const added=edited.reduce((n,row)=>n+row.added,0),removed=edited.reduce((n,row)=>n+row.removed,0);
     const parentGroup=state.file?M.files.get(state.file)?.atlasGroup:null;
     const parentLabel=parentGroup?M.atlas.byGroup.get(parentGroup)?.label??parentGroup:'';
-    const label=level===3?M.files.get(state.file)?.path:island?.label??'';
-    $('detail-kind').textContent=['','总览','单岛','单文件'][level];
-    const breadcrumb=level===1?'':'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span>'+(level===3&&parentLabel?'<button type="button" data-coupling-parent>'+E(short(parentLabel,18))+'</button><span>/</span>':'')+'<strong>'+E(label)+'</strong></div>';
+    const routeFromLabel=routePair?M.atlas.byGroup.get(routePair[0])?.label??routePair[0]:'';
+    const routeToLabel=routePair?(routePair[1]==='unmapped'?'无目标映射':(M.atlas.byGroup.get(routePair[1])?.label??routePair[1])):'';
+    const label=level===3?M.files.get(state.file)?.path:routePair?routeFromLabel+' → '+routeToLabel:island?.label??'';
+    $('detail-kind').textContent=routePair?'航道':isTestSide?(level===3?'测试文件':'测试岛'):['','总览','单岛','单文件'][level];
+    const breadcrumb=level===1?'':routePair
+      ?'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span><button type="button" data-coupling-island="'+E(routePair[0])+'">'+E(short(routeFromLabel,16))+'</button><span>→</span>'+(routePair[1]==='unmapped'?'<strong>无目标映射</strong>':'<button type="button" data-coupling-island="'+E(routePair[1])+'">'+E(short(routeToLabel,16))+'</button>')+'</div>'
+      :'<div class="coupling-breadcrumb"><button type="button" data-coupling-back>总览</button><span>/</span>'+(level===3&&parentLabel?'<button type="button" data-coupling-parent>'+E(short(parentLabel,18))+'</button><span>/</span>':'')+'<strong>'+E(label)+'</strong></div>';
     const compactNum=n=>n>=10000?(n/1000).toFixed(1).replace(/\.0$/,'')+'k':String(n);
     const editSub=added||removed?'+'+compactNum(added)+'/-'+compactNum(removed):'';
     const editTitle=added||removed?'+'+added+' / -'+removed:'';
+    const kpiEditLabel=isTestSide?(level===3?'修改用例':'修改测试'):(level===3?'修改符号':'修改文件');
+    const kpiRateLabel=isTestSide?'已运行率':'已测率';
+    const kpiRiskLabel=isTestSide?'未运行':'未测风险';
+    const kpiTestLabel=isTestSide?'执行实例':'测试实例';
     let html='<div class="detail coupling-panel" data-coupling-level="'+level+'">'+breadcrumb+
-      '<section class="coupling-summary" aria-label="耦合摘要"><div><small>'+(level===3?'修改符号':'修改文件')+'</small><strong>'+edited.length+'</strong>'+(editSub?'<span title="'+editTitle+'">'+editSub+'</span>':'')+'</div><div><small>已测率</small><strong>'+(edited.length?Math.round(100*verified.length/edited.length)+'%':'—')+'</strong>'+(edited.length?'<span>'+verified.length+'/'+edited.length+'</span>':'')+'</div><div class="'+(risk?'is-risk':'')+'"><small>未测风险</small><strong>'+risk+'</strong></div><div><small>测试实例</small><strong>'+tests.length+'</strong>'+depthStrip(bins)+'</div></section>';
-    const bars=rows,testMax=Math.max(1,...bars.map(row=>row.tests.length)),editMax=Math.max(1,...bars.map(row=>row.lines));
+      '<section class="coupling-summary" aria-label="耦合摘要"><div><small>'+kpiEditLabel+'</small><strong>'+edited.length+'</strong>'+(editSub?'<span title="'+editTitle+'">'+editSub+'</span>':'')+'</div><div><small>'+kpiRateLabel+'</small><strong>'+(edited.length?Math.round(100*verified.length/edited.length)+'%':'—')+'</strong>'+(edited.length?'<span>'+verified.length+'/'+edited.length+'</span>':'')+'</div><div class="'+(risk?'is-risk':'')+'"><small>'+kpiRiskLabel+'</small><strong>'+risk+'</strong></div><div><small>'+kpiTestLabel+'</small><strong>'+tests.length+'</strong>'+depthStrip(bins)+'</div></section>';
+    const bars=rows,rawTestMax=Math.max(0,...bars.map(row=>row.tests.length)),rawEditMax=Math.max(0,...bars.map(row=>row.lines));
+    const testMax=Math.max(20,rawTestMax),editMax=Math.max(60,rawEditMax);
     const barGap=bars.length>24?'1px':bars.length>14?'2px':bars.length>8?'3px':'5px';
     const barDensity=(bars.length>8?' is-dense':'')+(bars.length>20?' is-ultra':'');
-    const defaultReadout='↑ '+testMax+' · ↓ '+editMax+' 行';
+    const defaultReadout='↑ '+rawTestMax+' · ↓ '+rawEditMax+' 行';
     if(bars.length){
-      html+='<section class="coupling-mirror"><div class="section-head-row"><h3>测试 ↑ / 修改 ↓</h3><span class="mirror-readout" data-mirror-readout>'+defaultReadout+'</span></div><div class="coupling-bars-frame"><div class="coupling-bars'+barDensity+'" style="--bar-count:'+bars.length+';--bar-gap:'+barGap+'">'+bars.map((row,i)=>{
-        const color='#d97706';
+      html+='<section class="coupling-mirror"><div class="section-head-row"><h3>'+(isTestSide?'执行 ↑ / 修改 ↓':'测试 ↑ / 修改 ↓')+'</h3><span class="mirror-readout" data-mirror-readout>'+defaultReadout+'</span></div><div class="coupling-bars-frame"><div class="coupling-bars'+barDensity+'" style="--bar-count:'+bars.length+';--bar-gap:'+barGap+'">'+bars.map((row,i)=>{
         const shortName=row.name.split('/').at(-1);
         const failCount=row.tests.filter(t=>failed(t.item)).length;
         const passBins=binsOf(row.tests.filter(t=>!failed(t.item)));
-        const readout=short(shortName,16)+' · ↑'+row.tests.length+(failCount?' ('+failCount+'失败)':'')+' · '+(row.lines?'↓'+row.lines+'行':row.edited?'已改':'↓0');
+        const editDesc=row.lines?'↓+'+row.added+'/-'+row.removed:row.edited?'已改':'↓0';
+        const readout=short(shortName,16)+' · ↑'+row.tests.length+(failCount?' ('+failCount+'失败)':'')+' · '+editDesc;
         const tip=E(row.name)+' · 测试 '+row.tests.length+(failCount?' · '+failCount+' 失败':'')+' · +'+row.added+'/-'+row.removed;
         const testBar=row.tests.length?'<span class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+100*row.tests.length/testMax+'%">'+passBins.map((n,d)=>n?'<i style="flex-grow:'+n+';background:'+depthPalette.colors[d]+'"></i>':'').join('')+(failCount?'<i style="flex-grow:'+failCount+';background:#c8372d"></i>':'')+'</span>':'';
-        const editBar=(row.lines||row.edited)?'<i class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+(row.lines?100*row.lines/editMax:6)+'%;background:'+color+'"></i>':'';
+        const editSegs=row.lines
+          ?(row.added?'<i style="flex-grow:'+row.added+';background:#d97706"></i>':'')+(row.removed?'<i style="flex-grow:'+row.removed+';background:#cfc8bc"></i>':'')
+          :'<i style="flex-grow:1;background:#d97706"></i>';
+        const editBar=(row.lines||row.edited)?'<span class="bar-hit" role="button" tabindex="0" data-coupling-row="'+i+'" title="'+tip+'" style="height:'+(row.lines?100*row.lines/editMax:6)+'%">'+editSegs+'</span>':'';
         return '<div class="coupling-bar" data-bar-idx="'+i+'" data-readout="'+E(readout)+'"><span class="coupling-test-half">'+testBar+'</span><span class="coupling-edit-half">'+editBar+'</span><span class="coupling-bar-name" data-coupling-row="'+i+'" title="'+tip+'">'+E(short(shortName,8))+'</span></div>';
       }).join('')+'</div></div></section>';
     }
     const totalBricks=rows.reduce((sum,row)=>sum+row.tests.length,0);
     const brickDensity=totalBricks>200?' is-micro':totalBricks>80?' is-compact':'';
     if(level===3)html+='<div class="symbol-focus-bar" data-symbol-focus hidden></div>';
-    html+='<section class="brick-section"><div class="section-head-row"><h3>pytest 实例</h3><span class="brick-readout" data-brick-readout>共 '+totalBricks+' 块</span></div>';
+    html+='<section class="brick-section"><div class="section-head-row"><h3>测试实例</h3><span class="brick-readout" data-brick-readout>共 '+totalBricks+' 块</span></div>';
     if(totalBricks){
       html+='<div class="brick-wall'+brickDensity+'" data-brick-wall>'+rows.map((row,i)=>{
         if(!row.tests.length)return '';
@@ -827,12 +1149,16 @@
         }).join('')+'</div>';
       }).join('')+'</div>';
     }else{
-      html+='<p class="detail-note">当前范围无 pytest 实例</p>';
+      const emptyMsg=fileMissingInTurn?'该文件在当前轮次尚未创建，切换后续轮次将继续追踪。':
+        island&&!keys.length?'该岛屿在当前轮次暂无活跃文件，切换其他轮次将继续追踪。':
+        routePair?'该航道在当前轮次暂无关联测试实例。':'当前范围无测试实例';
+      html+='<p class="detail-note">'+emptyMsg+'</p>';
     }
     html+='</section>';
     html+='</div>';$('detail').innerHTML=html;
     const backBtn=$('detail').querySelector('[data-coupling-back]');if(backBtn)backBtn.onclick=()=>{clearDepth();selectFile(null);};
     const parent=$('detail').querySelector('[data-coupling-parent]');if(parent)parent.onclick=()=>selectDepth('island',M.files.get(state.file).atlasGroup);
+    $('detail').querySelectorAll('[data-coupling-island]').forEach(btn=>btn.onclick=()=>selectDepth('island',btn.dataset.couplingIsland));
     const readoutEl=$('detail').querySelector('[data-mirror-readout]');
     const barsWrap=$('detail').querySelector('.coupling-bars');
     const barEls=[...$('detail').querySelectorAll('.coupling-bar')];
@@ -856,17 +1182,36 @@
         });
       }
     };
+    const openRowModal=(filePath,row,testIdx=null)=>{
+      const rowIsTest=isTestSide||(row.kind==='file'&&M.files.get(row.key)?.side==='test');
+      if(rowIsTest){
+        const ownPatches=row.kind==='file'?couplingSymbols(row.key).flatMap(s=>s.patches??[]).filter(p=>p.lines?.length):(row.patches??[]).filter(p=>p.lines?.length);
+        const targetInfo=collectProductTargetPatches(testIdx!=null&&row.tests[testIdx]?[row.tests[testIdx]]:row.tests);
+        if(targetInfo.patches.length){
+          openEvidenceModal(targetInfo.primaryPath||filePath,{...row,patches:targetInfo.patches},testIdx,{isTestSide:true,altPatches:ownPatches,leftTitle:'被测项目改动',rightTitle:'测试源码'});
+          return;
+        }
+        openEvidenceModal(filePath,{...row,patches:ownPatches},testIdx,{isTestSide:true,leftTitle:'测试代码改动',rightTitle:'测试源码'});
+        return;
+      }
+      if(row.kind==='file'){
+        const filePatches=couplingSymbols(row.key).flatMap(s=>s.patches??[]).filter(p=>p.lines?.length);
+        openEvidenceModal(row.name,{...row,patches:filePatches},testIdx);
+        return;
+      }
+      openEvidenceModal(filePath,row,testIdx);
+    };
     const renderFocusBar=()=>{
       if(!focusHost)return;
       if(lockedIdx==null){focusHost.hidden=true;focusHost.innerHTML='';return;}
       const row=rows[lockedIdx];
       const failCount=row.tests.filter(t=>failed(t.item)).length;
-      const metaParts=[row.tests.length+' 测试'];
+      const metaParts=[row.tests.length+(isTestSide?' 执行':' 测试')];
       if(failCount)metaParts.push(failCount+' 失败');
       if(row.added||row.removed)metaParts.push('+'+row.added+'/-'+row.removed);
       focusHost.hidden=false;
       focusHost.innerHTML='<div class="symbol-focus-info"><span class="symbol-focus-name" title="'+E(row.name)+'">'+E(row.name)+'</span><span class="symbol-focus-meta">'+metaParts.join(' · ')+'</span></div><div class="symbol-focus-actions"><button type="button" class="btn btn-sm btn-primary" data-focus-open>放大对照</button><button type="button" class="btn btn-sm" data-focus-clear aria-label="取消聚焦">×</button></div>';
-      focusHost.querySelector('[data-focus-open]').onclick=()=>openEvidenceModal(label,row);
+      focusHost.querySelector('[data-focus-open]').onclick=()=>openRowModal(label,row);
       focusHost.querySelector('[data-focus-clear]').onclick=()=>{lockedIdx=null;renderFocusBar();syncHighlight(null);};
     };
     barEls.forEach((bar,i)=>{
@@ -876,7 +1221,7 @@
         const row=rows[i];
         if(row.kind==='island'){selectDepth('island',row.key);return;}
         if(row.kind==='file'){selectFile(row.key);return;}
-        if(lockedIdx===i){openEvidenceModal(label,row);return;}
+        if(lockedIdx===i){openRowModal(label,row);return;}
         lockedIdx=i;renderFocusBar();syncHighlight(null);
         if(readoutEl){readoutEl.textContent=bar.dataset.readout;readoutEl.classList.add('is-hover');}
       };
@@ -900,14 +1245,13 @@
       brick.onmouseenter=show;brick.onfocus=show;brick.onmouseleave=reset;brick.onblur=reset;
       brick.onclick=()=>{
         const row=rows[symIdx];
-        if(level===3){openEvidenceModal(label,row,testIdx);return;}
-        if(row.kind==='file'){
-          const filePatches=couplingSymbols(row.key).flatMap(s=>s.patches??[]).filter(p=>p.lines?.length);
-          openEvidenceModal(row.name,{...row,patches:filePatches},testIdx);
-          return;
-        }
+        if(level===3||row.kind==='file'){openRowModal(label,row,testIdx);return;}
         const t=row.tests[testIdx];
-        openEvidenceModal(t?.item.file??row.name,{...row,patches:[]},testIdx);
+        const targetInfo=collectProductTargetPatches(t?[t]:[]);
+        const fallbackKeys=[...new Set([...Object.keys(t?.item.targets??{}).map(pathKey),pathKey(t?.item.file)].filter(k=>k&&M.files.has(k)))];
+        const collectedPatches=targetInfo.patches.length?targetInfo.patches:fallbackKeys.flatMap(k=>couplingSymbols(k).flatMap(s=>s.patches??[]).filter(p=>p.lines?.length));
+        const primaryPath=targetInfo.primaryPath||(t?.item.file??row.name);
+        openEvidenceModal(primaryPath,{...row,patches:collectedPatches},testIdx);
       };
     });
     bindFiles($('detail'));
@@ -1001,6 +1345,8 @@
     M.mapScope=TestEvidence.mapScope(M);
     depthCeiling=TestEvidence.depthCeiling(M.mapScope);
     data=ReviewData.build(M,bundle.pytestDepth??null);
+    data.runs=data.runs.filter(runHasTests);
+    data.runById=new Map(data.runs.map(r=>[r.id,r]));
     instanceKeys=new WeakMap(data.runs.flatMap(run=>run.items.map((item,index)=>[item,run.id+'|'+index])));
     if(!preserveState)state.evidenceMode=data.runs.some(r=>r.items.some(i=>i.file&&Object.keys(i.targets).length))?'execution':'source';
     evidenceChoice.value=state.evidenceMode;
@@ -1049,18 +1395,26 @@
       turn.hasEdits=turn.events.some(e=>e.type==='fileChange')||records.length>0;
       turn.kind=turn.hasEdits||turn.runs.length>0?'effective':'discussion';
       turn.runs.sort((a,b)=>Date.parse(a.start)-Date.parse(b.start)||a.time-b.time||String(a.id).localeCompare(String(b.id)));
-      turn.runs.forEach((r,i)=>cycleLabels.set(r.id,{turn,index:i+1}));
+      turn.cycles=buildTurnCycles(turn,records);
+      turn.cycles.forEach(c=>c.runIds.forEach(id=>cycleLabels.set(id,{turn,index:c.index,runIds:c.runIds})));
     }
 
     [...turnMap.values()].filter(t=>t.kind==='effective').sort(completionOrder).forEach((turn,i)=>{turn.mergedNumber=i+1;});
 
     rebuildFlatHistory();
 
+    const cleanSessionTitle=s=>{
+      const raw=String(s.title??'').replace(/<(environment_context|recommended_plugins|permissions instructions)>[\s\S]*?(?:<\/\1>|$)/gi,'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+      if(raw&&!isPlaceholderText(raw))return raw;
+      const firstTurn=[...turnMap.values()].filter(t=>t.session===s.id).sort((a,b)=>a.start-b.start).find(t=>topicOf(t));
+      return firstTurn?topicOf(firstTurn):'';
+    };
     const sessionEl=$('review-session');
     const canImportChat=datasetKey.startsWith('ws:')&&Boolean(root.TraceAtlasOnline?.importChatDialog);
     sessionEl.innerHTML='<option value="all">全部会话</option>'+[...M.sessions.values()].map(s=>{
-      const label=M.data.sharedWorkspace&&s.title?s.code+' · '+short(s.title,16):s.code;
-      return '<option value="'+E(s.id)+'" title="'+E(s.title||s.code)+'">'+E(label)+'</option>';
+      const cleaned=cleanSessionTitle(s);
+      const label=M.data.sharedWorkspace&&cleaned?s.code+' · '+short(cleaned,16):s.code;
+      return '<option value="'+E(s.id)+'" title="'+E(cleaned||s.code)+'">'+E(label)+'</option>';
     }).join('')+(canImportChat?'<option value="__import_chat__">导入桌面聊天 (.json)…</option>':'');
 
     turnOptionsKey=null;
@@ -1122,6 +1476,7 @@
       return;
     }
     view.session=e.target.value;
+    clearDepth();state.file=null;
     setRange(data.min,data.max);
   };
   $('review-reset').onclick=()=>{manualTurn=null;stop();clearDepth();Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});state.file=null;state.edge=null;state.mapBox=null;$('review-session').value='all';render();};
@@ -1149,7 +1504,7 @@
     const scope=ReviewData.scoped(data,view);
     view.runIds=(view.cumulative?scope.filter(r=>r.time<=view.clock):scope.filter(r=>runTurn(r)===turn.key&&r.time<=view.clock)).map(r=>r.id);
     view.claim=null;view.item=null;view.level=null;view.basis=null;
-    state.file=null;state.edge=null;state.selected=null;state.run=null;
+    state.edge=null;state.selected=null;state.run=null;
     render();
   }
   function setPlayMode(mode){

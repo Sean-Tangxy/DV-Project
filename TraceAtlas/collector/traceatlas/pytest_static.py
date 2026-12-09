@@ -262,13 +262,39 @@ def analyze_test_file(test_path, source_text, project_files, *, test_version_id=
             for item in cls_node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in ("setup_method", "setUp"):
                     scopes.append(item)
-        # Also include module-level helper functions called by this test
+        # Also include pytest fixture parameters, usefixtures, and transitively called helpers
         helpers_by_name = {
             n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("test_")
         }
-        for sub in ast.walk(fn_node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in helpers_by_name:
-                scopes.append(helpers_by_name[sub.func.id])
+        seen_scopes = {id(s) for s in scopes}
+        queue = list(scopes)
+        while queue:
+            cur = queue.pop(0)
+            param_names = [
+                a.arg for a in (
+                    list(cur.args.posonlyargs) + list(cur.args.args) + list(cur.args.kwonlyargs)
+                )
+            ]
+            for dec in getattr(cur, "decorator_list", ()):
+                if isinstance(dec, ast.Call):
+                    fname = dec.func.attr if isinstance(dec.func, ast.Attribute) else (dec.func.id if isinstance(dec.func, ast.Name) else "")
+                    if fname == "usefixtures":
+                        for arg in dec.args:
+                            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                                param_names.append(arg.value)
+            for pname in param_names:
+                helper = helpers_by_name.get(pname)
+                if helper is not None and id(helper) not in seen_scopes:
+                    seen_scopes.add(id(helper))
+                    scopes.append(helper)
+                    queue.append(helper)
+            for sub in ast.walk(cur):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in helpers_by_name:
+                    helper = helpers_by_name[sub.func.id]
+                    if id(helper) not in seen_scopes:
+                        seen_scopes.add(id(helper))
+                        scopes.append(helper)
+                        queue.append(helper)
 
         targets = {}
         for scope in scopes:
@@ -316,10 +342,44 @@ def analyze_test_file(test_path, source_text, project_files, *, test_version_id=
                     targets[project_path] = [sym["start"] if sym else 1, fallback]
         return targets
 
+    web_exts = {".html", ".htm", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css"}
+    web_by_name = defaultdict(list)
+    for p in available:
+        if p == test_path:
+            continue
+        pp = PurePosixPath(p)
+        if pp.suffix.lower() in web_exts:
+            web_by_name[pp.name].append(p)
+
+    def augment_browser_web_targets(targets, depth_level):
+        if depth_level != 4 or not web_by_name:
+            return targets
+        referenced_strings = set()
+        for tp in list(targets):
+            txt = parsed_targets.get(tp, (None,))[0]
+            if not txt:
+                continue
+            try:
+                ptree = ast.parse(txt)
+            except (SyntaxError, ValueError):
+                continue
+            for n in ast.walk(ptree):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) <= 120:
+                    referenced_strings.add(n.value)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) <= 120:
+                referenced_strings.add(n.value)
+        out = dict(targets)
+        for s in referenced_strings:
+            cand = PurePosixPath(s.lstrip("/")).name
+            paths = web_by_name.get(cand)
+            if paths and len(paths) == 1 and paths[0] not in out:
+                out[paths[0]] = [1, cand]
+        return out
+
     discovered = []
     def register(cls_node, fn_node):
         base_nodeid = f"{test_path}::{cls_node.name}::{fn_node.name}" if cls_node else f"{test_path}::{fn_node.name}"
-        targets = map_function_targets(fn_node, cls_node)
         depth_info = classify_test_ast(
             source_text,
             nodeid=base_nodeid,
@@ -327,6 +387,7 @@ def analyze_test_file(test_path, source_text, project_files, *, test_version_id=
             engine_modules=engine_modules,
             conftest_text=conftest_text,
         )
+        targets = augment_browser_web_targets(map_function_targets(fn_node, cls_node), depth_info["level"])
         param_cases = _extract_param_ids(fn_node.decorator_list)
         for p_id in param_cases:
             full_nodeid = f"{base_nodeid}[{p_id}]" if p_id is not None else base_nodeid

@@ -253,25 +253,25 @@
     }
     return flatSkeletons.get(M);
   }
-  function layoutFlatDepth(atlas,currentStats,skeletonStats,skeletonRoutes,currentRoutes){
+  function layoutFlatDepth(atlas,currentStats,skeletonStats,skeletonRoutes,currentRoutes,turnFilePeak=1){
     const cur=currentStats??skeletonStats;
     const activeRoutes=currentRoutes??skeletonRoutes;
     const signature=JSON.stringify([
       [...cur].map(([key,s])=>[key,s.count]),
       activeRoutes.map(r=>[r.from,r.to,Math.round(r.weight*10)]),
-      skeletonRoutes.length
+      skeletonRoutes.length,
+      turnFilePeak
     ]);
     let cached=flatLayouts.get(atlas);
     if(cached?.signature===signature)return cached.layout;
-    const layout=buildFlatDepth(atlas,cur,skeletonStats,skeletonRoutes,activeRoutes);
+    const layout=buildFlatDepth(atlas,cur,skeletonStats,skeletonRoutes,activeRoutes,turnFilePeak);
     flatLayouts.set(atlas,{signature,layout});
     return layout;
   }
-  function buildFlatDepth(atlas,currentStats,historyStats,historyRoutes,currentRoutes){
+  function buildFlatDepth(atlas,currentStats,historyStats,historyRoutes,currentRoutes,turnFilePeak=1){
     const positions=new Map(),regions=new Map(),islandMeta=new Map();
-    const minRadius=8.5,maxRadius=28;
-    const turnMax=[...currentStats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
-    const histMax=[...historyStats.values()].reduce((max,entry)=>Math.max(max,entry.count),1);
+    const minRadius=5.2,maxRadius=28;
+    const scaleCeiling=Math.max(40,turnFilePeak||1);
     const islands=[];
     for(const group of atlas.groups){
       if(group.name==='test::cluster::unmapped')continue;
@@ -279,11 +279,8 @@
       for(const [index,file] of group.files.entries()){
         const key=file.path.toLowerCase(),entry=currentStats.get(key);
         if(!entry)continue;
-        const histEntry=historyStats.get(key);
-        const turnFrac=(entry.count/turnMax)**.72;
-        const histFrac=((histEntry?.count??entry.count)/histMax)**.72;
-        const blended=entry.count>0?(0.68*turnFrac+0.32*histFrac):0;
-        const r=entry.count>0?Math.sqrt(minRadius**2+(maxRadius**2-minRadius**2)*blended):6.6;
+        const frac=entry.count>0?Math.min(1,entry.count/scaleCeiling):0;
+        const r=entry.count>0?Math.sqrt(minRadius**2+(maxRadius**2-minRadius**2)*frac):5.0;
         files.push({key,r,seed:group.cells[index],index,count:entry.count});
       }
       if(!files.length)continue;
@@ -458,7 +455,7 @@
     ]);
     const signature=structuralSignature(),previous=host._mapRender;
     const fastSelection=!(raised&&renderer)&&previous?.model===M&&previous.atlas===atlas&&previous.signature===signature&&previous.svg===host.querySelector('.map-interaction');
-    const layout=fastSelection?previous.layout:flatDepth?layoutFlatDepth(atlas,stats,history.stats,history.routes,flowScope?.routes??[]):null;
+    const layout=fastSelection?previous.layout:flatDepth?layoutFlatDepth(atlas,stats,history.stats,history.routes,flowScope?.routes??[],history.turnFilePeak):null;
     const project=(x,y,z=0)=>raised?Map3D.project([x,y,z]):[x,y];
     const position=f=>(layout?.positions??atlas.positions).get(f.toLowerCase());
     const at=f=>{const p=position(f);return project(p.x,p.y);};
@@ -603,13 +600,16 @@
       if(flatDepth){
         const hasFailure=Boolean(s.failures?.some(n=>n>0));
         const isEdited=Boolean(edited);
+        const isDeleteOnly=isEdited&&Boolean(edit)&&edit.known&&edit.added===0&&edit.removed>0;
+        const hasAddedEdit=isEdited&&!isDeleteOnly;
         const nodeR=s.count>0?r:(isEdited?Math.max(7.2,r):Math.max(5.4,r*0.86));
-        const nodeFill=s.count>0?topFill:'#d7e3dc';
-        const nodeStroke=hasFailure?'#c8372d':isEdited?'#d97706':'rgba(255,255,255,0.75)';
-        const nodeStrokeWidth=(hasFailure||isEdited)
-          ?+Math.max(1.05,Math.min(2.6,nodeR*0.145)).toFixed(2)
+        const nodeFill=s.count>0?topFill:(hasAddedEdit?'#fcfbf8':'#d7e3dc');
+        const nodeStroke=hasFailure?'#c8372d':hasAddedEdit?'#d97706':isDeleteOnly?'#b9b1a3':'rgba(255,255,255,0.75)';
+        const nodeStrokeWidth=(hasFailure||hasAddedEdit)
+          ?+Math.max(1.6,Math.min(2.6,nodeR*0.16)).toFixed(2)
+          :isDeleteOnly?+Math.max(1.1,Math.min(1.8,nodeR*0.12)).toFixed(2)
           :+Math.max(0.55,Math.min(1.05,nodeR*0.06)).toFixed(2);
-        svg+='<polygon class="file-cell file-slot'+(hasFailure?' is-fail-border':isEdited?' is-edited-border':'')+'" points="'+pts(hex(...top,nodeR))+'" fill="'+nodeFill+'" stroke="'+nodeStroke+'" stroke-width="'+nodeStrokeWidth+'"/>';
+        svg+='<polygon class="file-cell file-slot'+(hasFailure?' is-fail-border':hasAddedEdit?' is-edited-border':'')+'" points="'+pts(hex(...top,nodeR))+'" fill="'+nodeFill+'" stroke="'+nodeStroke+'" stroke-width="'+nodeStrokeWidth+'"/>';
       }else svg+='<polygon class="file-cell" points="'+pts(hex(...top,r,flat))+'" fill="'+topFill+'" stroke="'+(usingWebGL?'transparent':stroke)+'" stroke-width="'+(selected===key?2.3:roles.length?1.7:.9)+'"/>';
       const pin=M.runById.get(state.pin);
       if(!flatDepth&&pin&&(eventIndex.get(pin.event.id)??Infinity)<=info.index&&pin.files.some(x=>x.path.toLowerCase()===key))svg+='<circle cx="'+top[0]+'" cy="'+(top[1]-(usingWebGL?12:0))+'" r="2.1" fill="#fff" stroke="#327da5"/>';
@@ -627,12 +627,15 @@
     renderedSvg.dataset.structuralSignature=structuralSignature();
     host._mapRender={model:M,atlas,signature:structuralSignature(),layout,svg:renderedSvg};
     const pickedIslandKey=state.depthSelection?.kind==='island'?state.depthSelection.key:null;
-    const selectedFileGroup=state.file?stats.get(state.file)?.file.atlasGroup??null:null;
+    let pickedRoute=null;
+    if(state.depthSelection?.kind==='route'){try{const p=JSON.parse(state.depthSelection.key);if(Array.isArray(p)&&p.length===2)pickedRoute=p;}catch{}}
+    const hasSelectedFile=Boolean(state.file&&stats.has(state.file));
+    const selectedFileGroup=hasSelectedFile?stats.get(state.file)?.file.atlasGroup??null:null;
     const relevantGroups=new Set([...relevant].map(k=>stats.get(k)?.file.atlasGroup).filter(Boolean));
     if(selectedFileGroup)relevantGroups.add(selectedFileGroup);
     host.querySelectorAll('[data-file]').forEach(node=>{
       const key=node.dataset.file,group=stats.get(key)?.file.atlasGroup;
-      const dimmed=Boolean(state.file)?(key!==state.file&&!relevant.has(key)):Boolean(pickedIslandKey)&&(group!==pickedIslandKey);
+      const dimmed=hasSelectedFile?(key!==state.file&&!relevant.has(key)):pickedRoute?(group!==pickedRoute[0]&&group!==pickedRoute[1]):Boolean(pickedIslandKey)&&(group!==pickedIslandKey);
       node.classList.toggle('is-selected',key===state.file);
       node.classList.toggle('is-hovered',key===state.hoveredFile);
       node.classList.toggle('is-active',key===state.file||relevant.has(key));
@@ -641,17 +644,19 @@
     });
     host.querySelectorAll('[data-depth-island]').forEach(node=>{
       const id=node.dataset.depthIsland;
-      const picked=pickedIslandKey&&id===pickedIslandKey;
-      const dimmed=Boolean(pickedIslandKey)?!picked:Boolean(selectedFileGroup)&&!relevantGroups.has(id);
+      const picked=pickedIslandKey?id===pickedIslandKey:pickedRoute?(id===pickedRoute[0]||id===pickedRoute[1]):false;
+      const dimmed=pickedRoute?!picked:Boolean(pickedIslandKey)?!picked:Boolean(selectedFileGroup)&&!relevantGroups.has(id);
       node.classList.toggle('is-selected',Boolean(picked));
       node.classList.toggle('is-dimmed',dimmed);
       node.setAttribute('aria-pressed',String(Boolean(picked)));
     });
     host.querySelectorAll('[data-channel-from]').forEach(ch=>{
       const {channelFrom,channelTo}=ch.dataset;
-      const dimmed=Boolean(pickedIslandKey)
-        ?(channelFrom!==pickedIslandKey&&channelTo!==pickedIslandKey)
-        :Boolean(selectedFileGroup)&&!(channelFrom===selectedFileGroup||channelTo===selectedFileGroup);
+      const dimmed=pickedRoute
+        ?!(channelFrom===pickedRoute[0]&&channelTo===pickedRoute[1])
+        :Boolean(pickedIslandKey)
+          ?(channelFrom!==pickedIslandKey&&channelTo!==pickedIslandKey)
+          :Boolean(selectedFileGroup)&&!(channelFrom===selectedFileGroup||channelTo===selectedFileGroup);
       ch.classList.toggle('is-dimmed',dimmed);
     });
     const scene=raised?Map3D.scene(meshFaces):null;

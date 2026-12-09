@@ -798,6 +798,10 @@ body.is-fullscreen-fit .agent-body {
   opacity: 0.3;
 }
 
+#turn-rings [data-case].is-dimmed {
+  opacity: 0.14;
+}
+
 .cycle-ring:hover,
 .cycle-ring:focus-visible {
   opacity: 1;
@@ -1059,9 +1063,12 @@ svg text {
   pointer-events: none;
 }
 
-.map-file.is-dimmed,
 .depth-island.is-satellite {
   opacity: 0.85;
+}
+
+.map-file.is-dimmed {
+  opacity: 0.16;
 }
 
 .island-label.is-satellite {
@@ -1069,12 +1076,12 @@ svg text {
 }
 
 .depth-island.is-dimmed {
-  fill: #e9f1f4;
+  fill: #ecf3f7;
   opacity: 1;
 }
 
 .island-label.is-dimmed {
-  opacity: 0.3;
+  opacity: 0.22;
 }
 
 .flat-depth-route.is-dimmed {
@@ -1509,13 +1516,23 @@ svg text {
 
 .coupling-edit-half > .bar-hit {
   position: relative;
-  display: block;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 16px;
   min-height: 4px;
   border-radius: 0 0 2px 2px;
+  overflow: visible;
   pointer-events: auto;
   cursor: pointer;
+}
+
+.coupling-edit-half > .bar-hit i {
+  flex-basis: 0;
+}
+
+.coupling-edit-half > .bar-hit i:last-child {
+  border-radius: 0 0 2px 2px;
 }
 
 .coupling-edit-half > .bar-hit::after {
@@ -2054,6 +2071,29 @@ dialog.evidence-modal {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ev-depth-basis {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 2px 8px;
+  border-radius: 2px;
+}
+
+.ev-depth-basis i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
 }
 
 .ev-fail-proof {
@@ -2120,6 +2160,23 @@ dialog.evidence-modal {
   background: rgba(29, 78, 216, 0.07);
 }
 
+.code-line.is-depth-hit {
+  background: rgba(15, 118, 110, 0.10);
+}
+
+.code-kw {
+  background: rgba(15, 118, 110, 0.18);
+  color: #0f5c55;
+  border-radius: 2px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.code-kw.is-assert-kw {
+  background: rgba(29, 78, 216, 0.14);
+  color: #1d4ed8;
+}
+
 .code-line.is-target-hit {
   background: rgba(217, 119, 6, 0.11);
 }
@@ -2150,6 +2207,12 @@ dialog.evidence-modal {
 .code-line.is-assert .code-gutter {
   border-right: 2px solid var(--accent);
   color: var(--accent);
+  font-weight: 600;
+}
+
+.code-line.is-depth-hit .code-gutter {
+  border-right: 2px solid #0f766e;
+  color: #0f766e;
   font-weight: 600;
 }
 
@@ -2328,6 +2391,19 @@ dialog.evidence-modal {
 .time-event:hover {
   stroke: var(--accent);
   stroke-width: 2;
+}
+
+.time-selection-band {
+  cursor: pointer;
+  opacity: 0.86;
+}
+
+.time-selection-band:hover {
+  opacity: 1;
+}
+
+.time-turn-tick:hover {
+  fill: var(--accent);
 }
 
 /* ---------- Bottom Right: Agent Intervention Placeholder ---------- */
