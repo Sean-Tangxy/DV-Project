@@ -328,8 +328,23 @@
   function ringModel(turn){
     if(turn.ringModel)return turn.ringModel;
     const records=editRecords.filter(record=>record.turn===turn.key);
+    const turnEdits=aggregateEdits(records);
     const cycles=turn.cycles??buildTurnCycles(turn,records);
-    const nodes=new Map(),targets=new Map();
+    const nodes=new Map(),targets=new Map(),nodeGroup=new Map();
+    const pickPrimaryFile=item=>{
+      const entries=Object.entries(item.targets??{});
+      if(entries.length){
+        let bestKey=null,bestScore=-1;
+        for(const [p,meta] of entries){
+          const k=pathKey(p),side=M.files.get(k)?.side;
+          const weight=Array.isArray(meta)?Number(meta[0]??1):Number(meta??1);
+          const score=(side==='product'?1000:0)+(turnEdits.has(k)?500:0)+weight;
+          if(score>bestScore){bestScore=score;bestKey=k;}
+        }
+        if(bestKey)return bestKey;
+      }
+      return pathKey(item.file??nodeOf(item).split('::')[0]);
+    };
     const maps=cycles.map(cycle=>{
       const map=new Map();
       for(const run of cycle.runs){
@@ -337,21 +352,57 @@
         for(const item of run.items){
           const node=nodeOf(item);if(!node)continue;
           nodes.set(node,item.file??node.split('::')[0]);
+          if(!nodeGroup.has(node))nodeGroup.set(node,pickPrimaryFile(item));
           if(!targets.has(node))targets.set(node,new Set());
           for(const path of [item.file,...Object.keys(item.targets??{})])targets.get(node).add(pathKey(path));
           if(!runNodes.has(node))runNodes.set(node,[]);
           runNodes.get(node).push(item);
         }
-        // Later run in the same edit-free cycle supersedes earlier result for the same nodeid
         for(const [node,items] of runNodes)map.set(node,items);
       }
       return map;
     });
-    const ids=[...nodes.keys()].sort((a,b)=>nodes.get(a).localeCompare(nodes.get(b))||a.localeCompare(b));
-    // Fill the full 360-degree ring cleanly; identity slots stay fixed across cycles.
-    const origin=0,span=1,n=ids.length;
-    const slot=j=>[origin+span*j/n,origin+span*(j+1)/n];
-    const k=cycles.length,step=19,outerR=Math.max(70,54+step*Math.max(0,k-1)+14),size=Math.ceil(2*(outerR+4)),center=size/2;
+    const byGroup=new Map();
+    for(const node of nodes.keys()){
+      const g=nodeGroup.get(node)||'__other__';
+      if(!byGroup.has(g))byGroup.set(g,[]);
+      byGroup.get(g).push(node);
+    }
+    const sectors=[...byGroup.entries()].map(([key,list])=>{
+      list.sort((a,b)=>a.localeCompare(b));
+      const edit=turnEdits.get(key)??null;
+      const path=M.files.get(key)?.path??key;
+      return {key,path,label:path.split('/').at(-1)||path,ids:list,edited:Boolean(edit),edit};
+    }).sort((a,b)=>(b.edited-a.edited)||(b.ids.length-a.ids.length)||a.path.localeCompare(b.path));
+    const ids=[];
+    const slotSector=[];
+    sectors.forEach((sec,sIdx)=>{
+      sec.index=sIdx;
+      sec.slotStart=ids.length;
+      for(const id of sec.ids){ids.push(id);slotSector.push(sIdx);}
+      sec.slotEnd=ids.length;
+    });
+    // Compact top gap for vertical cycle badges (1,2,3) + clean white gaps between file sectors.
+    const S=sectors.length,n=ids.length;
+    const badgeGap=cycles.length>0?0.038:0;
+    const origin=badgeGap/2,totalSpan=1-badgeGap;
+    const sectorGap=S>1?Math.min(0.0055,0.055/S):0;
+    const availSpan=Math.max(0.55,totalSpan-sectorGap*Math.max(0,S-1));
+    const minSecSpan=S>1&&n>0?Math.min(0.02,availSpan/(S*2.5)):0;
+    const rawSpans=sectors.map(sec=>Math.max(minSecSpan,n?availSpan*sec.ids.length/n:0));
+    const rawSum=rawSpans.reduce((a,b)=>a+b,0)||1;
+    const slotRanges=[];
+    let cursor=origin;
+    sectors.forEach((sec,sIdx)=>{
+      const spanLen=availSpan*(rawSpans[sIdx]/rawSum);
+      sec.start=cursor;sec.end=cursor+spanLen;
+      const m=sec.ids.length||1;
+      for(let k=0;k<m;k++)slotRanges.push([sec.start+spanLen*k/m,sec.start+spanLen*(k+1)/m]);
+      cursor=sec.end+sectorGap;
+    });
+    const slot=j=>slotRanges[j]??[origin,origin];
+    const k=cycles.length,baseR=56,step=19,outerR=Math.max(72,baseR+step*Math.max(0,k-1)+12),size=Math.ceil(2*(outerR+4)),center=size/2;
+    const scale=Math.min(1,size/280),centerR=+(34*scale).toFixed(2),rimR=+(centerR+3.8).toFixed(2);
     const arc=(radius,a,b)=>ringArc(radius,a,b);
     const editBand=(batch,radius,index)=>{
       const edits=aggregateEdits(batch);let svg='';
@@ -360,22 +411,23 @@
         const lines=selected.reduce((n,[,e])=>n+e.lines,0);
         const width=1.6+2.6*Math.min(1,Math.log1p(lines)/Math.log1p(120));
         const tip='第 '+(index+1)+' 次修改 · '+selected.map(([key,e])=>(M.files.get(key)?.path??key)+' (+'+e.added+'/-'+e.removed+')'+(!e.known?' · 行数未知':'')).join(' / ');
-        svg+='<path class="turn-edit-arc" data-case="'+slotIdx+'" d="'+arc(radius,a,b)+'" fill="none" stroke="#d97706" stroke-width="'+width+'"><title>'+E(tip)+' · 关联测试 '+E(ids[slotIdx]??'')+'</title></path>';
+        svg+='<path class="turn-edit-arc" data-case="'+slotIdx+'" data-sector="'+slotSector[slotIdx]+'" d="'+arc(radius,a,b)+'" fill="none" stroke="#d97706" stroke-width="'+width+'"><title>'+E(tip)+' · 关联测试 '+E(ids[slotIdx]??'')+'</title></path>';
       };
       for(let j=0;j<n;j++){
-        const [a,b]=slot(j),gap=Math.min(.002,span/n*.12);
+        const [a,b]=slot(j),gap=Math.min(.0016,(b-a)*.12);
         draw([...edits].filter(([key])=>targets.get(ids[j]).has(key)),a+gap,b-gap,j);
       }
       return svg;
     };
     const rings=cycles.map((cycle,i)=>{
-      const radius=54+step*i,map=maps[i],segments=[];
+      const radius=baseR+step*i,map=maps[i],segments=[];
+      const tracks=sectors.map(sec=>'<path class="ring-track" data-sector="'+sec.index+'" data-sector-file="'+E(sec.key)+'" d="'+arc(radius,sec.start,sec.end)+'"/>').join('');
       for(let j=0;j<n;j++){
-        const [a,b]=slot(j),items=map.get(ids[j])??[null],width=(b-a)/items.length,gap=Math.min(.002,width*.12);
+        const [a,b]=slot(j),sIdx=slotSector[j],secKey=sectors[sIdx]?.key??'',items=map.get(ids[j])??[null],width=(b-a)/items.length,gap=Math.min(.0016,width*.12);
         items.forEach((item,instance)=>{
           const start=a+instance*width+gap/2,end=a+(instance+1)*width-gap/2;
-          segments.push('<path data-case="'+j+'" d="'+arc(radius,start,Math.max(start+.000001,end))+'" stroke="'+caseColor(item)+'"><title>'+E(ids[j])+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行')+'</title></path>');
-          if(failed(item))segments.push('<path class="turn-test-failure" data-case="'+j+'" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c8372d" stroke-width="1.8"><title>失败 · '+E(ids[j])+'</title></path>');
+          segments.push('<path data-case="'+j+'" data-sector="'+sIdx+'" data-sector-file="'+E(secKey)+'" d="'+arc(radius,start,Math.max(start+.000001,end))+'" stroke="'+caseColor(item)+'"><title>'+E(sectors[sIdx]?.path??'')+' · '+E(ids[j])+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行')+'</title></path>');
+          if(failed(item))segments.push('<path class="turn-test-failure" data-case="'+j+'" data-sector="'+sIdx+'" data-sector-file="'+E(secKey)+'" d="'+arc(radius+5.8,start,Math.max(start+.000001,end))+'" stroke="#c8372d" stroke-width="1.8"><title>失败 · '+E(ids[j])+'</title></path>');
         });
       }
       const lastRun=cycle.runs.at(-1);
@@ -388,53 +440,127 @@
       }
       const mergeNote=cycle.runs.length>1?' · 合并 '+cycle.runs.length+' 次测试':'';
       const tip='循环 '+(i+1)+' · '+time(cycle.endTime)+' · '+passed+' passed / '+failures+' failed'+mergeNote;
-      return {run:lastRun,runIds:cycle.runIds,cycle,map,tip,svg:'<circle class="ring-track" cx="150" cy="150" r="'+radius+'"/>'+segments.join(''),editSVG:editBand(cycle.edits,radius-8.6,i),width:10};
+      return {run:lastRun,runIds:cycle.runIds,cycle,map,radius,tip,svg:tracks+segments.join(''),editSVG:editBand(cycle.edits,radius-8.6,i),width:10};
     });
-    return turn.ringModel={ids,rings,slot,origin,span,size,center,trailing:''};
+    return turn.ringModel={ids,sectors,slotSector,slotRanges,rings,centerR,rimR,slot,origin,span:totalSpan,size,center,trailing:''};
   }
   function concentricRings(turn){
     const model=ringModel(turn);
     const isolatedIdx=view.turn!==turn.key&&view.runIds.length?model.rings.findIndex(r=>r.runIds.length===view.runIds.length&&r.runIds.every(id=>view.runIds.includes(id))):-1;
     const scale=Math.min(1,model.size/280);
-    const centerR=+(36*scale).toFixed(2),titleFs=+(12*scale).toFixed(2),subFs=+(9.5*scale).toFixed(2);
+    const centerR=model.centerR??+(34*scale).toFixed(2),titleFs=+(12*scale).toFixed(2),subFs=+(9.5*scale).toFixed(2);
     const titleY=+(150-2*scale).toFixed(2),subY=+(150+13*scale).toFixed(2),strokeW=+(1*scale).toFixed(2);
-    const metaText=model.rings.length+' 次循环'+(model.ids.length?' · '+model.ids.length+' 测试':'');
-    let svg='<section class="cycle-section"><div class="section-head-row"><h3>修改与测试循环</h3><span class="mirror-readout">'+metaText+'</span></div><div class="cycle-rings" style="--ring-size:'+model.size+'px"><svg id="turn-rings" viewBox="0 0 '+model.size+' '+model.size+'" role="group" aria-label="修改细带与测试圆环交替：内向外"><g transform="translate('+(model.center-150)+' '+(model.center-150)+')">';
+    const badgeR=+(5.8*scale).toFixed(2),badgeFs=+(7.6*scale).toFixed(2);
+    const metaText=model.rings.length+' 次循环'+(model.ids.length?' · '+model.ids.length+' 测试':'')+(model.sectors.length?' · '+model.sectors.length+' 文件':'');
+    let svg='<section class="cycle-section"><div class="section-head-row"><h3>修改与测试循环</h3><span class="mirror-readout">'+metaText+'</span></div><div class="cycle-rings" style="--ring-size:'+model.size+'px"><svg id="turn-rings" viewBox="0 0 '+model.size+' '+model.size+'" role="group" aria-label="按文件分块的修改细带与测试圆环：内向外"><g transform="translate('+(model.center-150)+' '+(model.center-150)+')">';
     model.rings.forEach((ring,i)=>{
       const selected=isolatedIdx===i;
       svg+=ring.editSVG+'<g class="cycle-ring'+(isolatedIdx>=0&&!selected?' is-muted':'')+'" role="button" tabindex="0" data-turn-run="'+E(ring.run.id)+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip)+'" fill="none" stroke-width="'+ring.width+'">'+ring.svg+'</g>';
     });
-    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环" aria-pressed="'+(isolatedIdx<0)+'"><circle cx="150" cy="150" r="'+centerR+'" style="stroke-width:'+strokeW+'"/><text x="150" y="'+titleY+'" style="font-size:'+titleFs+'px">'+(isolatedIdx>=0?'循环 '+(isolatedIdx+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="'+subY+'" style="font-size:'+subFs+'px">'+model.rings.length+' 次循环</text></g></g></svg></div></section>';
+    if(model.sectors.length){
+      svg+='<g class="ring-sector-rims">';
+      for(const sec of model.sectors){
+        const picked=state.file===sec.key;
+        const editNote=sec.edit?' · +'+sec.edit.added+'/-'+sec.edit.removed:'';
+        const tip=sec.path+editNote+' · '+sec.ids.length+' 条测试（点击筛选该文件）';
+        svg+='<path class="ring-sector-rim" role="button" tabindex="0" data-sector="'+sec.index+'" data-sector-rim="'+E(sec.key)+'" aria-pressed="'+picked+'" aria-label="'+E(tip)+'" d="'+ringArc(model.rimR,sec.start,sec.end)+'"><title>'+E(tip)+'</title></path>';
+      }
+      svg+='</g>';
+    }
+    model.rings.forEach((ring,i)=>{
+      const selected=isolatedIdx===i&&!state.file;
+      const by=+(150-ring.radius).toFixed(2);
+      svg+='<g class="cycle-badge" role="button" tabindex="0" data-cycle-badge="'+i+'" aria-pressed="'+selected+'" aria-label="'+E(ring.tip+'（点击选中该循环全部文件）')+'"><circle cx="150" cy="'+by+'" r="'+badgeR+'"/><text x="150" y="'+by+'" style="font-size:'+badgeFs+'px">'+(i+1)+'</text></g>';
+    });
+    svg+=model.trailing+'<g class="cycle-center" data-turn-all="1" role="button" tabindex="0" aria-label="显示整轮全部循环与全部文件" aria-pressed="'+(isolatedIdx<0&&!state.file)+'"><circle cx="150" cy="150" r="'+centerR+'" style="stroke-width:'+strokeW+'"/><text x="150" y="'+titleY+'" style="font-size:'+titleFs+'px">'+(isolatedIdx>=0?'循环 '+(isolatedIdx+1):'整轮')+'</text><text class="cycle-center-sub" x="150" y="'+subY+'" style="font-size:'+subFs+'px">'+(state.file?short(M.files.get(state.file)?.path?.split('/').at(-1)??state.file,10):model.rings.length+' 次循环')+'</text></g></g></svg></div></section>';
     return svg;
   }
   function bindRings(host,turn){
     const model=ringModel(turn);
+    const svgRoot=host.querySelector('#turn-rings');
+    const setHoverSector=sIdx=>{
+      if(!svgRoot)return;
+      if(sIdx==null){
+        svgRoot.classList.remove('has-sector-hover');
+        svgRoot.querySelectorAll('.is-sector-hover').forEach(el=>el.classList.remove('is-sector-hover'));
+      }else{
+        svgRoot.classList.add('has-sector-hover');
+        svgRoot.querySelectorAll('[data-sector]').forEach(el=>el.classList.toggle('is-sector-hover',Number(el.dataset.sector)===sIdx));
+      }
+    };
     host.querySelectorAll('[data-turn-run]').forEach((element,i)=>{
       const ring=model.rings[i];
-      element.onclick=()=>{hideTip();const same=view.turn!==turn.key&&view.runIds.length===ring.runIds.length&&ring.runIds.every(id=>view.runIds.includes(id));if(same)selectTurn(turn.key);else selectCycle(ring.runIds);};
-      element.onmousemove=event=>{
-        let node=null;
-        const segment=event.target.closest('[data-case]');
-        if(segment)node=model.ids[Number(segment.dataset.case)];
-        else if(model.ids.length>80){
-          const svg=element.ownerSVGElement,point=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
-          const angle=(Math.atan2(point.y-model.center,point.x-model.center)+Math.PI/2+Math.PI*2)%(Math.PI*2);
-          node=model.ids[Math.floor((angle/(Math.PI*2)-model.origin)/model.span*model.ids.length)];
+      element.onclick=event=>{
+        hideTip();
+        const seg=event.target.closest('[data-sector-file]');
+        const fileKey=seg?.dataset.sectorFile||null;
+        const sameCycle=view.turn!==turn.key&&view.runIds.length===ring.runIds.length&&ring.runIds.every(id=>view.runIds.includes(id));
+        if(fileKey){
+          if(sameCycle&&state.file===fileKey){state.file=null;selectCycle(ring.runIds);}
+          else{state.file=fileKey;state.depthSelection=null;state.depthFilter=null;selectCycle(ring.runIds);}
+          return;
         }
-        const item=ring.map.get(node)?.at(-1);
-        showTip(event,ring.tip+(node?'\n'+node+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行'):''));
+        if(sameCycle&&!state.file)selectTurn(turn.key);
+        else{state.file=null;selectCycle(ring.runIds);}
       };
-      element.onmouseleave=hideTip;element.onfocus=event=>showTip(event,ring.tip);element.onblur=hideTip;
+      element.onmousemove=event=>{
+        const segment=event.target.closest('[data-case]');
+        const sectorEl=event.target.closest('[data-sector]');
+        const sIdx=sectorEl!=null?Number(sectorEl.dataset.sector):null;
+        setHoverSector(sIdx);
+        let node=segment?model.ids[Number(segment.dataset.case)]:null;
+        const sec=sIdx!=null?model.sectors[sIdx]:null;
+        const item=node?ring.map.get(node)?.at(-1):null;
+        const fileLine=sec?'\n文件：'+sec.path+(sec.edit?' (+'+sec.edit.added+'/-'+sec.edit.removed+')':''):'';
+        const caseLine=node?'\n'+node+' · '+(item?(depthPalette.names[item.level??5]??'未知')+' · '+E(resultNames[item.result]??item.result):'未执行'):'';
+        showTip(event,ring.tip+fileLine+caseLine+'\n点击：选中该循环下的此文件');
+      };
+      element.onmouseleave=()=>{hideTip();setHoverSector(null);};
+      element.onfocus=event=>showTip(event,ring.tip);
+      element.onblur=hideTip;
     });
-    host.querySelector('[data-turn-all]').onclick=()=>{hideTip();selectTurn(turn.key);};
+    host.querySelectorAll('[data-sector-rim]').forEach(el=>{
+      const sIdx=Number(el.dataset.sector),sec=model.sectors[sIdx];
+      el.onclick=()=>{hideTip();selectFile(state.file===sec.key?null:sec.key);};
+      el.onmousemove=event=>{
+        setHoverSector(sIdx);
+        const editNote=sec.edit?' · +'+sec.edit.added+'/-'+sec.edit.removed:'';
+        showTip(event,sec.path+editNote+' · '+sec.ids.length+' 条测试\n点击：筛选该文件（保留当前整轮/循环）');
+      };
+      el.onmouseleave=()=>{hideTip();setHoverSector(null);};
+      el.onfocus=event=>{setHoverSector(sIdx);showTip(event,el.getAttribute('aria-label')||'');};
+      el.onblur=()=>{hideTip();setHoverSector(null);};
+    });
+    host.querySelectorAll('[data-cycle-badge]').forEach(el=>{
+      const i=Number(el.dataset.cycleBadge),ring=model.rings[i];
+      el.onclick=()=>{
+        hideTip();
+        const sameCycle=view.turn!==turn.key&&view.runIds.length===ring.runIds.length&&ring.runIds.every(id=>view.runIds.includes(id));
+        state.file=null;
+        if(sameCycle)selectTurn(turn.key);
+        else selectCycle(ring.runIds);
+      };
+      el.onmousemove=event=>showTip(event,ring.tip+'\n点击：选中该循环全部文件');
+      el.onmouseleave=hideTip;
+    });
+    host.querySelector('[data-turn-all]').onclick=()=>{hideTip();state.file=null;state.depthSelection=null;state.depthFilter=null;selectTurn(turn.key);};
     const matcher=selectionMatcher();
     if(matcher.active){
-      const matchedSlots=new Set();
+      const matchedSlots=new Set(),matchedSectors=new Set();
       model.ids.forEach((id,j)=>{
-        if(model.rings.some(r=>(r.map.get(id)??[]).some(matcher.matchItem)))matchedSlots.add(j);
+        if(model.rings.some(r=>(r.map.get(id)??[]).some(matcher.matchItem))){
+          matchedSlots.add(j);
+          matchedSectors.add(model.slotSector[j]);
+        }
       });
+      if(state.file){
+        model.sectors.forEach(sec=>{if(sec.key===state.file)matchedSectors.add(sec.index);});
+      }
       host.querySelectorAll('#turn-rings [data-case]').forEach(el=>{
         el.classList.toggle('is-dimmed',!matchedSlots.has(Number(el.dataset.case)));
+      });
+      host.querySelectorAll('#turn-rings [data-sector-rim], #turn-rings .ring-track').forEach(el=>{
+        el.classList.toggle('is-dimmed',!matchedSectors.has(Number(el.dataset.sector)));
       });
     }
     bindFiles(host);

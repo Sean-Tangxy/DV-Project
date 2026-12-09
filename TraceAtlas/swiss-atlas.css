@@ -798,8 +798,68 @@ body.is-fullscreen-fit .agent-body {
   opacity: 0.3;
 }
 
-#turn-rings [data-case].is-dimmed {
+#turn-rings [data-case].is-dimmed,
+#turn-rings [data-sector].is-dimmed {
   opacity: 0.14;
+}
+
+#turn-rings.has-sector-hover [data-sector]:not(.is-sector-hover) {
+  opacity: 0.2;
+}
+
+.ring-sector-rim {
+  cursor: pointer;
+  fill: none;
+  stroke: #cbd5e1;
+  stroke-width: 2.8;
+  stroke-linecap: butt;
+  transition: stroke 0.14s ease, stroke-width 0.14s ease, opacity 0.14s ease;
+}
+
+.ring-sector-rim:hover,
+.ring-sector-rim:focus-visible {
+  stroke: #1d4ed8;
+  stroke-width: 3.8;
+  outline: none;
+}
+
+.ring-sector-rim[aria-pressed="true"] {
+  stroke: #1d4ed8;
+  stroke-width: 4;
+}
+
+.cycle-badge {
+  cursor: pointer;
+  outline: none;
+}
+
+.cycle-badge circle {
+  fill: #fcfbf8;
+  stroke: #94a3b8;
+  stroke-width: 1;
+  transition: fill 0.14s ease, stroke 0.14s ease;
+}
+
+.cycle-badge text {
+  fill: #334155;
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+  font-family: var(--font-mono, monospace);
+}
+
+.cycle-badge:hover circle,
+.cycle-badge:focus-visible circle,
+.cycle-badge[aria-pressed="true"] circle {
+  fill: #1d4ed8;
+  stroke: #1d4ed8;
+}
+
+.cycle-badge:hover text,
+.cycle-badge:focus-visible text,
+.cycle-badge[aria-pressed="true"] text {
+  fill: #ffffff;
 }
 
 .cycle-ring:hover,
@@ -1107,7 +1167,7 @@ svg text {
 }
 
 .flat-depth-route.is-regression-muted {
-  opacity: 0.24;
+  opacity: 0.72;
 }
 
 .flat-depth-route.is-muted {
@@ -1140,7 +1200,7 @@ svg text {
 }
 
 .flat-depth-route.is-regression-muted .channel-ribbon {
-  fill-opacity: 0.1;
+  fill-opacity: 0.22;
 }
 
 .flat-depth-route.is-muted .channel-ribbon {
