@@ -2949,3 +2949,29 @@ dialog .head h2 {
     height: 300px;
   }
 }
+
+/* File selection is independent of modification and failure borders. */
+.map-file .file-selection-outline { opacity:0; pointer-events:none; stroke:#1d4ed8; stroke-width:2.5; stroke-linejoin:round; }
+.map-file.is-selected .file-selection-outline { opacity:1; }
+.map-file.is-primary .file-selection-outline { stroke-width:3.3; }
+.map-file.is-selected { filter:drop-shadow(0 0 2px rgba(29,78,216,.24)); }
+.file-selection-hint { display:block; width:100%; font-size:11px; color:var(--muted,#626970); margin-bottom:4px; }
+.file-selection-hint.is-limit { color:#b45309; }
+.agent-context { display:flex; flex-wrap:wrap; gap:4px; min-height:22px; }
+.file-chip.is-primary { border-color:#1d4ed8; background:#eef3ff; }
+.ai-expanded-dialog { width:min(1180px,94vw); height:min(850px,92vh); max-width:94vw; max-height:92vh; padding:0; border:1px solid #dbd6c9; background:#fcfbf8; color:#1c2430; }
+.ai-expanded-dialog[open] { display:flex; flex-direction:column; }
+.ai-expanded-dialog::backdrop { background:rgba(20,26,34,.38); }
+.ai-expanded-head { display:flex; justify-content:space-between; align-items:center; padding:16px 22px; border-bottom:1px solid #dbd6c9; flex:none; }
+.ai-expanded-head h2 { margin:0; font-size:20px; }
+.ai-expanded-body { flex:1; min-height:0; overflow:hidden; }
+.ai-expanded-body .agent-body { height:100%; box-sizing:border-box; display:flex; flex-direction:column; gap:12px; padding:18px 24px; overflow:hidden; }
+.ai-expanded-body .ai-thread { flex:1; min-height:80px; max-height:none; overflow:auto; font-size:15px; line-height:1.65; }
+.ai-expanded-body .agent-body textarea { flex:none; min-height:96px; max-height:160px; font-size:15px; }
+.ai-expanded-body .agent-context,.ai-expanded-body .ai-controls,.ai-expanded-body .ai-note { flex:none; }
+.ai-expanded-body .file-selection-hint { font-size:12px; }
+
+.ai-expanded-body .ai-message { font-size:15px; }
+.ai-expanded-body .ai-message > strong { font-size:14px; }
+.ai-expanded-body .ai-message pre,.ai-expanded-body .ai-message code { font-size:13px; }
+.ai-expanded-body .ai-message > small { font-size:11px; }

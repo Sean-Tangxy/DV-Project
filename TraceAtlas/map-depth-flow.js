@@ -257,7 +257,9 @@
     const align=editedIslands.size>0&&!state.file&&!state.depthSelection;
     const composition=compositionFor(records,stats,atlas,state);
     if(!show)return {lines:'',terminal:'',composition};
-    const focus=composition&&new Map(collect(composition.matched,stats).map(path=>[path.key,path]));
+    const selectedKeys=new Set(state.files??[]);
+    const selectedRecords=selectedKeys.size>1?records.filter(record=>selectedKeys.has(record.source)||record.targets.some(target=>selectedKeys.has(target))):null;
+    const focus=selectedRecords?new Map(collect(selectedRecords,stats).map(path=>[path.key,path])):composition&&new Map(collect(composition.matched,stats).map(path=>[path.key,path]));
     const main=new Map();
     for(const path of routes)if(path.to!==missing&&path.weight>(main.get(path.from)?.weight??0))main.set(path.from,path);
     const name=id=>id===missing?'无目标映射':atlas.byGroup.get(id).label;
@@ -326,7 +328,7 @@
         (weight<.01?'&lt;0.01':labels.format(weight))+'</strong></li>').join('')+'</ul></details>':'');
     host.querySelector('#depth-inspector-close').onclick=close;
     host.querySelectorAll('[data-composition-level]').forEach(button=>button.onclick=()=>select(Number(button.dataset.compositionLevel)));
-    host.querySelectorAll('[data-depth-file]').forEach(button=>button.onclick=()=>selectFile(button.dataset.depthFile));
+    host.querySelectorAll('[data-depth-file]').forEach(button=>button.onclick=event=>selectFile(button.dataset.depthFile,{additive:event.ctrlKey||event.metaKey}));
     if(file&&symbolProfile){
       const chart=host.querySelector('.depth-symbol-chart'),{rows}=symbolRows(composition,symbolProfile);
       const added=lines=>lines.filter(([,line])=>line[0]==='+').length;

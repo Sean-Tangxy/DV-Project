@@ -26,6 +26,17 @@
   for(const [id,label,cls] of [['ai-preview','查看证据','btn btn-sm'],['ai-clear','清空','btn btn-sm'],['ai-send','分析选区','btn btn-sm btn-primary']]){const b=make('button',label,cls);b.type='button';b.id=id;controls.append(b);}
   const status=make('div',online?'先在顶部 AI 设置中配置接口。':'离线模式；启动本地服务后可用 AI。','ai-note');status.id='ai-status';status.setAttribute('role','status');
   agent.append(controls,status);$('agent-input').placeholder='针对当前轮次、运行或文件提问…';
+  const expandButton=make('button','放大','btn btn-sm');expandButton.type='button';expandButton.id='ai-expand';expandButton.setAttribute('aria-label','放大 AI 对话');head.append(expandButton);
+  const expanded=make('dialog',null,'ai-expanded-dialog');expanded.id='ai-expanded-dialog';
+  const expandedHead=make('div',null,'ai-expanded-head');expandedHead.append(make('h2','分析 Agent'));
+  const restoreButton=make('button','返回面板','btn');restoreButton.type='button';expandedHead.append(restoreButton);
+  const expandedBody=make('div',null,'ai-expanded-body');expanded.append(expandedHead,expandedBody);document.body.append(expanded);
+  const anchor=document.createComment('agent-panel-position');agent.before(anchor);
+  function restorePanel(){if(anchor.parentNode)anchor.after(agent);expandButton.focus();}
+  expandButton.onclick=()=>{expandedBody.append(agent);expanded.showModal();$('agent-input').focus();};
+  restoreButton.onclick=()=>expanded.close();
+  expanded.addEventListener('close',restorePanel);
+  expanded.addEventListener('click',event=>{if(event.target===expanded)expanded.close();});
   function ws(){const w=globalThis.researchWorkspace;if(!w)throw Error('数据正在载入');return w;}
   function sourceKey(){try{const w=ws();return w.key??w.model.data.project;}catch{return 'loading';}}
   function thread(key=sourceKey()){if(!conversations.has(key))conversations.set(key,[]);return conversations.get(key);}
@@ -35,18 +46,27 @@
   function buildContext(){
     const w=ws(),{model:M,view:v,state:s}=w,agg=w.aggregate();
     const rows=agg.filtered,runIds=new Set(rows.map(x=>x.run.id));
-    const runs=s.file?agg.selected.filter(r=>runIds.has(r.id)):agg.selected;
+    const selected=(s.files?.length?s.files:s.file?[s.file]:[]).slice(0,5);
+    const runs=selected.length?agg.selected.filter(r=>runIds.has(r.id)):agg.selected;
+    let sampleRows=rows.slice(0,50);
+    if(selected.length>1){
+      const groups=selected.map(key=>rows.filter(row=>ReviewData.matchesFile(row.item,key))),seen=new Set();sampleRows=[];
+      const longest=Math.max(0,...groups.map(group=>group.length));
+      for(let i=0;i<longest&&sampleRows.length<50;i++)for(const group of groups){
+        const row=group[i];if(row&&!seen.has(row)&&sampleRows.length<50){seen.add(row);sampleRows.push(row);}
+      }
+    }
     const turns=new Set(v.turn?[v.turn]:runs.map(r=>r.turn));
     const events=M.events.filter(e=>turns.has(e.turn??e.id.split(':')[0])&&(v.session==='all'||e.session===v.session));
-    const paths=new Set(s.file?[M.files.get(s.file)?.path??s.file]:rows.slice(0,40).flatMap(({item:i})=>[i.file,...Object.keys(i.targets)]).filter(Boolean));
-    return {schema:'traceatlas-analysis-context/2',project:M.data.project,source:w.key,scope:{session:v.session,turn:v.turn,runs:v.runIds,file:s.file,time_range:v.range.map(t=>new Date(t).toISOString()),cutoff:new Date(v.clock).toISOString()},
+    const paths=new Set(selected.length?selected.map(key=>M.files.get(key)?.path??key):rows.slice(0,40).flatMap(({item:i})=>[i.file,...Object.keys(i.targets)]).filter(Boolean));
+    return {schema:'traceatlas-analysis-context/2',project:M.data.project,source:w.key,scope:{session:v.session,turn:v.turn,runs:v.runIds,file:s.file,files:selected.map(key=>M.files.get(key)?.path??key),time_range:v.range.map(t=>new Date(t).toISOString()),cutoff:new Date(v.clock).toISOString()},
       totals:{runs:runs.length,items:rows.length,summary_only:runs.reduce((n,r)=>n+r.missing,0)},
       runs:runs.slice(0,20).map(r=>({id:r.id,unit:r.unit,runner:r.runner,status:r.status,outcomes:r.reported,summary_only:r.missing,version_basis:r.version_basis,command:VerificationModel.text(M.byId.get(r.event)?.input).slice(0,1200),output:VerificationModel.text(M.byId.get(r.event)?.output).slice(0,1500)})),
-      items:rows.slice(0,50).map(({run:r,item:i})=>({identity:i.identity,run_id:r.id,file:i.file,result:i.result,depth:i.level,target_basis:i.target_basis,targets:i.targets,version:i.version,version_basis:i.version_basis})),
+      items:sampleRows.map(({run:r,item:i})=>({identity:i.identity,run_id:r.id,file:i.file,result:i.result,depth:i.level,target_basis:i.target_basis,targets:i.targets,version:i.version,version_basis:i.version_basis})),
       files:[...paths].slice(0,8).map(path=>({path,source_snapshot:M.data.testSources?.[path]?.text?.slice(0,3000)??null})),
       messages:events.filter(e=>['userMessage','agentMessage'].includes(e.type)).slice(-6).map(e=>({id:e.id,role:e.type,text:VerificationModel.text(e.input??e.output).slice(0,1800)})),
-      edits:events.filter(e=>e.type==='fileChange').slice(-12).map(e=>({id:e.id,time:e.time,files:e.files.filter(f=>!s.file||f.path.toLowerCase()===s.file).slice(0,6).map(f=>({path:f.path,diff:(f.diff??'').slice(0,600)}))})),
-      truncation:{omitted_runs:Math.max(0,runs.length-20),omitted_items:Math.max(0,rows.length-50)},evidence_policy:'输出结果、源码推断和动态覆盖必须区分；未知不是失败；当前快照不能确认历史版本。'};
+      edits:events.filter(e=>e.type==='fileChange').slice(-12).map(e=>({id:e.id,time:e.time,files:e.files.filter(f=>!selected.length||selected.includes(f.path.toLowerCase())).slice(0,6).map(f=>({path:f.path,diff:(f.diff??'').slice(0,600)}))})),
+      truncation:{omitted_runs:Math.max(0,runs.length-20),omitted_items:Math.max(0,rows.length-sampleRows.length)},evidence_policy:'输出结果、源码推断和动态覆盖必须区分；未知不是失败；当前快照不能确认历史版本。'};
   }
   async function openConfig(){config.showModal();try{const c=await request('/api/ai/config');$('ai-base').value=c.base_url;$('ai-model').value=c.model;$('ai-protocol').value=c.protocol;$('ai-key').value='';$('ai-key').placeholder=c.has_key?'已设置；输入可替换':'sk-…';$('ai-config-status').textContent=c.has_key?'接口已配置；可测试连接。':'尚未配置密钥。';}catch(e){$('ai-config-status').textContent=e.message;}}
   topButton.onclick=openConfig;

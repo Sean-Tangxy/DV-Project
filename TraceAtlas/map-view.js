@@ -479,7 +479,7 @@
     const islandFootprints=new Map();
     let ground='',groundLinks='',groundCounts='',groundHits='',islandLabels='',arrows='';
     const testStats=[...stats.values()].filter(s=>s.file.side==='test'&&(!flatDepth||s.file.atlasGroup!=='test::cluster::unmapped')),productStats=[...stats.values()].filter(s=>s.file.side!=='test');
-    const selected=state.file,focused=selected?activeRefs.filter(e=>e.source.toLowerCase()===selected||e.target.toLowerCase()===selected):[];
+    const selected=state.file,selectedKeys=new Set(state.files?.length?state.files:selected?[selected]:[]),focused=selectedKeys.size?activeRefs.filter(e=>selectedKeys.has(e.source.toLowerCase())||selectedKeys.has(e.target.toLowerCase())):[];
     const relevant=new Set(focused.flatMap(e=>[e.source.toLowerCase(),e.target.toLowerCase()]));
     const groups=new Map();
     for(const edge of show?activeRefs:[]){
@@ -615,6 +615,8 @@
       if(!flatDepth&&pin&&(eventIndex.get(pin.event.id)??Infinity)<=info.index&&pin.files.some(x=>x.path.toLowerCase()===key))svg+='<circle cx="'+top[0]+'" cy="'+(top[1]-(usingWebGL?12:0))+'" r="2.1" fill="#fff" stroke="#327da5"/>';
       if(mode==='count'&&s.count)svg+='<text x="'+top[0]+'" y="'+(top[1]+3)+'" text-anchor="middle" class="cell-count">'+s.count+'</text>';
       if(selected===key&&!raised&&!flatDepth)svg+='<circle cx="'+top[0]+'" cy="'+(top[1]-17)+'" r="2.7" fill="#4758a2"/>';
+      const selectionRadius=flatDepth?(s.count>0?r:(edited?Math.max(7.2,r):Math.max(5.4,r*0.86))):r;
+      svg+='<polygon class="file-selection-outline" points="'+pts(hex(...top,selectionRadius+3.2,flat))+'" fill="none"/>';
       svg+='</g>';
     }
     svg+=arrows+islandLabels+(flow?.terminal??'')+'</svg>';
@@ -629,18 +631,18 @@
     const pickedIslandKey=state.depthSelection?.kind==='island'?state.depthSelection.key:null;
     let pickedRoute=null;
     if(state.depthSelection?.kind==='route'){try{const p=JSON.parse(state.depthSelection.key);if(Array.isArray(p)&&p.length===2)pickedRoute=p;}catch{}}
-    const hasSelectedFile=Boolean(state.file&&stats.has(state.file));
+    const hasSelectedFile=[...selectedKeys].some(k=>stats.has(k));
     const selectedFileGroup=hasSelectedFile?stats.get(state.file)?.file.atlasGroup??null:null;
     const relevantGroups=new Set([...relevant].map(k=>stats.get(k)?.file.atlasGroup).filter(Boolean));
-    if(selectedFileGroup)relevantGroups.add(selectedFileGroup);
+    for(const key of selectedKeys){const group=stats.get(key)?.file.atlasGroup;if(group)relevantGroups.add(group);}
     host.querySelectorAll('[data-file]').forEach(node=>{
       const key=node.dataset.file,group=stats.get(key)?.file.atlasGroup;
-      const dimmed=hasSelectedFile?(key!==state.file&&!relevant.has(key)):pickedRoute?(group!==pickedRoute[0]&&group!==pickedRoute[1]):Boolean(pickedIslandKey)&&(group!==pickedIslandKey);
-      node.classList.toggle('is-selected',key===state.file);
+      const dimmed=hasSelectedFile?(!selectedKeys.has(key)&&!relevant.has(key)):pickedRoute?(group!==pickedRoute[0]&&group!==pickedRoute[1]):Boolean(pickedIslandKey)&&(group!==pickedIslandKey);
+      node.classList.toggle('is-selected',selectedKeys.has(key));node.classList.toggle('is-primary',key===state.file);
       node.classList.toggle('is-hovered',key===state.hoveredFile);
-      node.classList.toggle('is-active',key===state.file||relevant.has(key));
+      node.classList.toggle('is-active',selectedKeys.has(key)||relevant.has(key));
       node.classList.toggle('is-dimmed',dimmed);
-      node.setAttribute('aria-pressed',String(key===state.file));
+      node.setAttribute('aria-pressed',String(selectedKeys.has(key)));
     });
     host.querySelectorAll('[data-depth-island]').forEach(node=>{
       const id=node.dataset.depthIsland;
@@ -656,7 +658,7 @@
         ?!(channelFrom===pickedRoute[0]&&channelTo===pickedRoute[1])
         :Boolean(pickedIslandKey)
           ?(channelFrom!==pickedIslandKey&&channelTo!==pickedIslandKey)
-          :Boolean(selectedFileGroup)&&!(channelFrom===selectedFileGroup||channelTo===selectedFileGroup);
+          :Boolean(selectedFileGroup)&&!(relevantGroups.has(channelFrom)&&relevantGroups.has(channelTo));
       ch.classList.toggle('is-dimmed',dimmed);
     });
     const scene=raised?Map3D.scene(meshFaces):null;
@@ -671,13 +673,13 @@
     const selectedStats=stats.get(selected),hist=selectedStats?.file.side==='product'?selectedStats.histogram:selectedStats?[0,1,2,3,4,5].map(i=>i===(selectedStats.depth.level??5)?1:0):testStats.reduce((a,s)=>{a[s.depth.level??5]++;return a;},[0,0,0,0,0,0]);
     const total=hist.reduce((a,b)=>a+b,0);
     $('map-profile').innerHTML='<div class="profile-label">'+E(selectedStats?selectedStats.file.path.split('/').at(-1):'测试源码层级构成')+'<strong>'+total+(selectedStats?.file.side==='product'?' 个关联测试文件':' 个测试文件')+'</strong></div><div class="depth-strip">'+hist.map((n,i)=>n?'<span style="flex:'+n+';background:'+colors[i]+'" title="'+names[i]+' · '+n+' 个文件">'+(n/total>.12?n:'')+'</span>':'').join('')+'</div>';
-    const edgeClick=ids=>{stopMapPlayback();state.edge=ids;state.selected=null;state.file=null;render();};
+    const edgeClick=ids=>{stopMapPlayback();state.edge=ids;state.selected=null;state.file=null;state.files=[];render();};
     if(instances){
       const h=selectedStats?.histogram??testStats.reduce((bins,s)=>bins.map((n,i)=>n+s.histogram[i]),[0,0,0,0,0,0]);
       $('map-profile').innerHTML='<div class="profile-label">'+E(selectedStats?.file.path??(instances.sourceOnly?'源码关联层级分布':'验证条目深度分布'))+'<strong>'+h.reduce((a,b)=>a+b,0)+' 个实例</strong></div><div class="depth-strip">'+h.map((n,i)=>n?'<span style="flex:'+n+';background:'+colors[i]+'" title="'+names[i]+' × '+n+'">'+n+'</span>':'').join('')+'</div>';
       $('map-caption').textContent=testStats.length+' 测试文件 · '+productStats.length+' 项目文件 · '+activeRefs.reduce((n,e)=>n+e.count,0)+(instances.sourceOnly?' 条源码关联':' 条执行条目关联');
     }
-    $('file-map').querySelectorAll('[data-file]').forEach(el=>el.onclick=e=>{if(state.dragged)return;e.stopPropagation();selectFile(el.dataset.file);});
+    $('file-map').querySelectorAll('[data-file]').forEach(el=>el.onclick=e=>{if(state.dragged)return;e.stopPropagation();selectFile(el.dataset.file,{additive:e.ctrlKey||e.metaKey});});
     host.querySelectorAll('[data-island-link]').forEach(el=>el.onclick=()=>edgeClick(islandLinks[Number(el.dataset.islandLink)].edges.map(e=>e.id)));
     $('file-map').querySelectorAll('[data-file-edge]').forEach(el=>el.onclick=e=>{e.stopPropagation();if(instances)selectFile(activeRefs.find(edge=>edge.id===el.dataset.fileEdge).source.toLowerCase());else edgeClick([el.dataset.fileEdge]);});
     const svgEl=host.querySelector('.map-interaction'),groundEl=usingWebGL?host.querySelector('.map-ground'):null;
@@ -738,7 +740,7 @@
     if(scene)svgEl.addEventListener('click',e=>{
       if(!e.detail||state.dragged)return;
       const key=pick(e);
-      if(key){e.stopPropagation();selectFile(key);}
+      if(key){e.stopPropagation();selectFile(key,{additive:e.ctrlKey||e.metaKey});}
     },true);
     if(scene)svgEl.addEventListener('pointerleave',()=>hover(null));
     svgEl.addEventListener('wheel',e=>{e.preventDefault();const box=state.mapBox??defaultBox,k=e.deltaY>0?1.13:.885;if(box[2]*k<120||box[2]*k>defaultBox[2]*4)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svgEl.getScreenCTM().inverse());view([p.x+(box[0]-p.x)*k,p.y+(box[1]-p.y)*k,box[2]*k,box[3]*k]);if(scene)hover(pick(e),e);},{passive:false});

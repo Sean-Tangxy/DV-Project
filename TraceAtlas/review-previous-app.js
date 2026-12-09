@@ -19,7 +19,7 @@
   let manualTurn=null,anchorKey=null,turnOptionsKey=null,timelineBase=null,scopeCache=null;
   let editRecords=[],scopeEdits=new Map(),instanceKeys=new WeakMap();
 
-  const state={session:'all',kind:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,mapMode:'depth-flat',evidenceMode:'execution'};
+  const state={session:'all',kind:'all',file:null,files:[],selected:null,run:null,pin:null,edge:null,mapBox:null,mapMode:'depth-flat',evidenceMode:'execution'};
   const evidenceChoice=document.createElement('select');evidenceChoice.id='map-evidence';evidenceChoice.className='ctrl-select';evidenceChoice.setAttribute('aria-label','文件关联依据');
   evidenceChoice.innerHTML='<option value="execution">执行关联</option><option value="source">源码引用</option>';
   document.querySelector('.map-panel .map-modes').before(evidenceChoice);
@@ -106,13 +106,27 @@
     document.querySelector('.map-panel.is-zoomed')?.classList.remove('is-zoomed');
     if(depthPanel?.parentElement.classList.contains('inspector-content'))depthPanel.parentElement.scrollTop=0;
   }
-  function selectFile(key){
-    stop();root.IslandFlow?.clear();clearDepth();state.file=key;state.edge=null;view.item=null;state.selected=null;
-    if(key&&state.mapMode==='depth-flat')showDepthPanel();
+  const selectedFileKeys=()=>state.files?.length?state.files:state.file?[state.file]:[];
+  function selectFile(key,{additive=false}={}){
+    const normalized=key?String(key).replaceAll('\\','/').toLowerCase():null;
+    if(normalized&&!M.files.has(normalized))return;
+    let keys=[...selectedFileKeys()];
+    if(!normalized)keys=[];
+    else if(!additive)keys=[normalized];
+    else if(keys.includes(normalized))keys=keys.filter(k=>k!==normalized);
+    else if(keys.length>=5){
+      const host=$('agent-context');host.dataset.notice='最多选择 5 个文件';renderAgent();
+      document.dispatchEvent(new CustomEvent('traceatlas:selection-limit'));
+      return;
+    }else keys.push(normalized);
+    stop();root.IslandFlow?.clear();clearDepth();
+    state.files=keys;state.file=keys.at(-1)??null;state.edge=null;view.item=null;state.selected=null;
+    if(state.file&&state.mapMode==='depth-flat')showDepthPanel();
     render();
+    document.dispatchEvent(new CustomEvent('traceatlas:selection-change'));
   }
   function selectDepth(kind,key){
-    stop();state.file=null;state.edge=null;view.item=null;state.selected=null;
+    stop();state.file=null;state.files=[];state.edge=null;view.item=null;state.selected=null;
     const prior=state.depthSelection;
     state.depthSelection=prior?.kind===kind&&prior.key===key?null:{kind,key};
     state.depthFilter=null;
@@ -153,8 +167,12 @@
     if(view.range[1]-view.range[0]<1000)view.range[1]=Math.min(data.max,view.range[0]+1000);
     view.runIds=[];view.claim=null;view.clock=view.range[1];view.item=null;state.edge=null;render();
   }
-  function active(){return ReviewData.aggregate(data,view,state.file);}
-  function bindFiles(host){host.querySelectorAll('[data-pick-file]').forEach(el=>el.onclick=()=>selectFile(el.dataset.pickFile));}
+  function active(){
+    const keys=selectedFileKeys(),agg=ReviewData.aggregate(data,view);
+    if(!keys.length)return agg;
+    return {...agg,rows:agg.rows.filter(row=>keys.some(k=>ReviewData.matchesFile(row.item,k))),filtered:agg.filtered.filter(row=>keys.some(k=>ReviewData.matchesFile(row.item,k)))};
+  }
+  function bindFiles(host){host.querySelectorAll('[data-pick-file]').forEach(el=>el.onclick=e=>selectFile(el.dataset.pickFile,{additive:e.ctrlKey||e.metaKey}));}
   function hideTip(){$('chart-tooltip').hidden=true;}
   function showTip(event,text){
     const tip=$('chart-tooltip');tip.textContent=text;tip.hidden=false;
@@ -205,7 +223,7 @@
     const contextKey=datasetKey+'|'+view.session;
     if(depthScope!==contextKey){depthScope=contextKey;clearDepth();}
     $('scope-label').textContent=view.runIds.length===1&&data.runById.has(view.runIds[0])?runLabel(data.runById.get(view.runIds[0]))+' · '+time(view.clock):view.claim!=null?'声明 C'+String(view.claim+1).padStart(3,'0'):time(view.range[0])+' — '+time(view.range[1]);
-    $('selection-label').textContent=state.file?M.files.get(state.file)?.path??state.file:view.item?view.item:'';
+    $('selection-label').textContent=selectedFileKeys().length>1?selectedFileKeys().length+' 个文件':state.file?M.files.get(state.file)?.path??state.file:view.item?view.item:'';
     $('unit-label').textContent='单位：'+units;
     const filterParts=[];
     const rangeZoomed=view.range[0]>data.min+1500||view.range[1]<data.max-1500;
@@ -509,22 +527,25 @@
   }
 
   function renderAgent(){
-    const host=$('agent-context');
-    if(!state.file){host.textContent='点击文件以附加上下文';return;}
-    const chip=document.createElement('button');
-    const path=M.files.get(state.file)?.path||state.file;
-    chip.type='button';
-    chip.className='file-chip';chip.textContent=path+' ×';chip.title='取消选择 '+path;
-    chip.onclick=()=>$('clear-file').click();host.replaceChildren(chip);
+    const host=$('agent-context'),keys=selectedFileKeys(),notice=host.dataset.notice;
+    delete host.dataset.notice;host.replaceChildren();
+    const hint=document.createElement('span');hint.className='file-selection-hint';
+    hint.textContent=notice|| (keys.length?keys.length+' / 5 个文件':'点击文件选择，Ctrl + 点击多选（最多 5 个）');
+    if(notice)hint.classList.add('is-limit');host.append(hint);
+    for(const key of keys){
+      const path=M.files.get(key)?.path||key,chip=document.createElement('button');chip.type='button';
+      chip.className='file-chip'+(key===state.file?' is-primary':'');chip.textContent=path.split('/').at(-1)+' ×';
+      chip.title=path+'（点击移除）';chip.setAttribute('aria-label','移除 '+path);
+      chip.onclick=()=>selectFile(key,{additive:true});host.append(chip);
+    }
   }
-
   function selectionMatcher(){
     if(state.file){
-      const target=state.file;
+      const targets=selectedFileKeys();
       return {
         active:true,
-        matchFile:k=>k===target,
-        matchItem:item=>ReviewData.matchesFile(item,target)
+        matchFile:k=>targets.includes(k),
+        matchItem:item=>targets.some(target=>ReviewData.matchesFile(item,target))
       };
     }
     if(state.depthSelection?.kind==='island'){
@@ -1283,10 +1304,10 @@
     barEls.forEach((bar,i)=>{
       const show=()=>{if(readoutEl){readoutEl.textContent=bar.dataset.readout;readoutEl.classList.add('is-hover');}syncHighlight(i);};
       const reset=()=>{if(readoutEl){readoutEl.textContent=lockedIdx!=null?barEls[lockedIdx].dataset.readout:defaultReadout;readoutEl.classList.toggle('is-hover',lockedIdx!=null);}syncHighlight(null);};
-      const pick=()=>{
+      const pick=event=>{
         const row=rows[i];
         if(row.kind==='island'){selectDepth('island',row.key);return;}
-        if(row.kind==='file'){selectFile(row.key);return;}
+        if(row.kind==='file'){selectFile(row.key,{additive:Boolean(event?.ctrlKey||event?.metaKey)});return;}
         if(lockedIdx===i){openRowModal(label,row);return;}
         lockedIdx=i;renderFocusBar();syncHighlight(null);
         if(readoutEl){readoutEl.textContent=bar.dataset.readout;readoutEl.classList.add('is-hover');}
@@ -1397,7 +1418,7 @@
     const prevGroupCount=wasInitialized?M.atlas?.groups?.length??0:0;
     const prev={
       session:view.session,range:[...view.range],clock:view.clock,turn:view.turn,manualTurn,
-      runIds:[...view.runIds],claim:view.claim,file:state.file,mapMode:state.mapMode,
+      runIds:[...view.runIds],claim:view.claim,file:state.file,files:[...selectedFileKeys()],mapMode:state.mapMode,
       mapBox:state.mapBox,depthSelection:state.depthSelection,depthFilter:state.depthFilter
     };
 
@@ -1495,7 +1516,7 @@
       sessionEl.value=view.session;
       state.mapMode=prev.mapMode||'depth-flat';
       state.mapBox=(M.atlas?.groups?.length??0)!==prevGroupCount?null:prev.mapBox;
-      state.file=prev.file&&M.files.has(prev.file)?prev.file:null;
+      state.files=(prev.files??[prev.file]).filter(key=>key&&M.files.has(key)).slice(0,5);state.file=state.files.includes(prev.file)?prev.file:state.files.at(-1)??null;
       state.depthSelection=prev.depthSelection;
       state.depthFilter=prev.depthFilter;
       if(followLatestTurn){
@@ -1522,7 +1543,7 @@
       anchorKey=null;
       clearDepth();
       Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});
-      Object.assign(state,{session:'all',file:null,selected:null,run:null,pin:null,edge:null,mapBox:null,flatBounds:null,mapMode:state.mapMode||'depth-flat'});
+      Object.assign(state,{session:'all',file:null,files:[],selected:null,run:null,pin:null,edge:null,mapBox:null,flatBounds:null,mapMode:state.mapMode||'depth-flat'});
       sessionEl.value='all';
       const latestVerified=[...turnMap.values()].filter(t=>t.runs.length).sort(completionOrder).at(-1);
       if(latestVerified){manualTurn=latestVerified.key;view.turn=latestVerified.key;view.runIds=latestVerified.runs.map(r=>r.id);view.clock=latestVerified.end;}
@@ -1542,14 +1563,14 @@
       return;
     }
     view.session=e.target.value;
-    clearDepth();state.file=null;
+    clearDepth();state.file=null;state.files=[];
     setRange(data.min,data.max);
   };
-  $('review-reset').onclick=()=>{manualTurn=null;stop();clearDepth();Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});state.file=null;state.edge=null;state.mapBox=null;$('review-session').value='all';render();};
+  $('review-reset').onclick=()=>{manualTurn=null;stop();clearDepth();Object.assign(view,{session:'all',range:[data.min,data.max],runIds:[],turn:null,cumulative:false,claim:null,level:null,basis:null,item:null,pin:null,clock:data.max});state.file=null;state.files=[];state.edge=null;state.mapBox=null;$('review-session').value='all';render();};
   $('clear-selection').onclick=()=>{
     stop();
-    if(state.file||state.edge||state.depthSelection){clearDepth();state.file=null;state.edge=null;view.item=null;render();return;}
-    clearDepth();manualTurn=null;view.turn=null;view.cumulative=false;view.runIds=[];view.claim=null;view.item=null;view.range=[data.min,data.max];view.clock=data.max;state.file=null;state.edge=null;render();
+    if(state.file||state.edge||state.depthSelection){clearDepth();state.file=null;state.files=[];state.edge=null;view.item=null;render();return;}
+    clearDepth();manualTurn=null;view.turn=null;view.cumulative=false;view.runIds=[];view.claim=null;view.item=null;view.range=[data.min,data.max];view.clock=data.max;state.file=null;state.files=[];state.edge=null;render();
   };
   $('clear-file').onclick=()=>selectFile(null);
   if($('map-fit'))$('map-fit').onclick=()=>{state.mapBox=null;render();};
