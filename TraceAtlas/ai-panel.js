@@ -59,13 +59,16 @@
     const turns=new Set(v.turn?[v.turn]:runs.map(r=>r.turn));
     const events=M.events.filter(e=>turns.has(e.turn??e.id.split(':')[0])&&(v.session==='all'||e.session===v.session));
     const paths=new Set(selected.length?selected.map(key=>M.files.get(key)?.path??key):rows.slice(0,40).flatMap(({item:i})=>[i.file,...Object.keys(i.targets)]).filter(Boolean));
+    for(const {item:i} of sampleRows){if(i.file)paths.add(i.file);if(paths.size>=8)break;}
+    const clipText=(txt,limit=24000)=>!txt?null:(txt.length<=limit?txt:(txt.slice(0,4000)+'\n/* ... omitted ... */\n'+txt.slice(-(limit-4000))));
+    const editFilter=f=>{const low=f.path.toLowerCase();return !selected.length||selected.includes(low)||paths.has(f.path);};
     return {schema:'traceatlas-analysis-context/2',project:M.data.project,source:w.key,scope:{session:v.session,turn:v.turn,runs:v.runIds,file:s.file,files:selected.map(key=>M.files.get(key)?.path??key),time_range:v.range.map(t=>new Date(t).toISOString()),cutoff:new Date(v.clock).toISOString()},
       totals:{runs:runs.length,items:rows.length,summary_only:runs.reduce((n,r)=>n+r.missing,0)},
       runs:runs.slice(0,20).map(r=>({id:r.id,unit:r.unit,runner:r.runner,status:r.status,outcomes:r.reported,summary_only:r.missing,version_basis:r.version_basis,command:VerificationModel.text(M.byId.get(r.event)?.input).slice(0,1200),output:VerificationModel.text(M.byId.get(r.event)?.output).slice(0,1500)})),
       items:sampleRows.map(({run:r,item:i})=>({identity:i.identity,run_id:r.id,file:i.file,result:i.result,depth:i.level,target_basis:i.target_basis,targets:i.targets,version:i.version,version_basis:i.version_basis})),
-      files:[...paths].slice(0,8).map(path=>({path,source_snapshot:M.data.testSources?.[path]?.text?.slice(0,3000)??null})),
-      messages:events.filter(e=>['userMessage','agentMessage'].includes(e.type)).slice(-6).map(e=>({id:e.id,role:e.type,text:VerificationModel.text(e.input??e.output).slice(0,1800)})),
-      edits:events.filter(e=>e.type==='fileChange').slice(-12).map(e=>({id:e.id,time:e.time,files:e.files.filter(f=>!selected.length||selected.includes(f.path.toLowerCase())).slice(0,6).map(f=>({path:f.path,diff:(f.diff??'').slice(0,600)}))})),
+      files:[...paths].slice(0,8).map(path=>({path,source_snapshot:clipText(M.data.testSources?.[path]?.text,24000)})),
+      messages:events.filter(e=>['userMessage','agentMessage'].includes(e.type)).slice(-6).map(e=>({id:e.id,role:e.type,text:VerificationModel.text(e.input??e.output).slice(0,2400)})),
+      edits:events.filter(e=>e.type==='fileChange').slice(-12).map(e=>({id:e.id,time:e.time,files:e.files.filter(editFilter).slice(0,6).map(f=>({path:f.path,diff:clipText(f.diff??'',8000)}))})),
       truncation:{omitted_runs:Math.max(0,runs.length-20),omitted_items:Math.max(0,rows.length-sampleRows.length)},evidence_policy:'输出结果、源码推断和动态覆盖必须区分；未知不是失败；当前快照不能确认历史版本。'};
   }
   async function openConfig(){config.showModal();try{const c=await request('/api/ai/config');$('ai-base').value=c.base_url;$('ai-model').value=c.model;$('ai-protocol').value=c.protocol;$('ai-key').value='';$('ai-key').placeholder=c.has_key?'已设置；输入可替换':'sk-…';$('ai-config-status').textContent=c.has_key?'接口已配置；可测试连接。':'尚未配置密钥。';}catch(e){$('ai-config-status').textContent=e.message;}}
