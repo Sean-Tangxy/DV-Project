@@ -629,7 +629,7 @@ def serve_ui(
             params = parse_qs(parsed.query)
             try:
                 is_import = route_path == "/api/import-chat"
-                max_len = 16 * 1024 * 1024 if is_import else 256 * 1024 if route_path == "/api/ai/chat" else 65536
+                max_len = 16 * 1024 * 1024 if is_import else 1024 * 1024 if route_path == "/api/ai/chat" else 65536
                 length = int(self.headers.get("Content-Length", "0"))
                 if not (0 < length <= max_len) or self.headers.get_content_type() != "application/json":
                     raise ValueError("Invalid JSON request")
