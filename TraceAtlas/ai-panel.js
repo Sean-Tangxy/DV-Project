@@ -25,7 +25,9 @@
   const controls=make('div',null,'ai-controls');
   for(const [id,label,cls] of [['ai-preview','查看证据','btn btn-sm'],['ai-clear','清空','btn btn-sm'],['ai-send','分析选区','btn btn-sm btn-primary']]){const b=make('button',label,cls);b.type='button';b.id=id;controls.append(b);}
   const status=make('div',online?'先在顶部 AI 设置中配置接口。':'离线模式；启动本地服务后可用 AI。','ai-note');status.id='ai-status';status.setAttribute('role','status');
-  agent.append(controls,status);$('agent-input').placeholder='针对当前轮次、运行或文件提问…';
+  const input=$('agent-input');input.placeholder='询问当前选区…';input.setAttribute('aria-label','输入要分析的问题');
+  const composerHint=make('span','Enter 发送 · Shift + Enter 换行','ai-composer-hint');
+  agent.append(composerHint,controls,status);
   const expandButton=make('button','放大','btn btn-sm');expandButton.type='button';expandButton.id='ai-expand';expandButton.setAttribute('aria-label','放大 AI 对话');head.append(expandButton);
   const expanded=make('dialog',null,'ai-expanded-dialog');expanded.id='ai-expanded-dialog';
   const expandedHead=make('div',null,'ai-expanded-head');expandedHead.append(make('h2','分析 Agent'));
@@ -41,7 +43,18 @@
   function sourceKey(){try{const w=ws();return w.key??w.model.data.project;}catch{return 'loading';}}
   function thread(key=sourceKey()){if(!conversations.has(key))conversations.set(key,[]);return conversations.get(key);}
   function jump(kind,id){const w=ws();if(kind==='run'&&w.data.runById.has(id))w.selectRun(id);else if(kind==='file'&&w.model.files.has(id.toLowerCase()))w.selectFile(id.toLowerCase());else if(kind==='event'){const e=w.model.byId.get(id);if(e?.turn)w.selectTurn(e.turn);}else if(kind==='execution'){const r=w.data.runs.find(r=>r.items.some(i=>i.executionId===id||i.identity===id));if(r)w.selectRun(r.id);}}
-  function message(m){const box=make('div',null,'ai-message');box.dataset.role=m.role;box.append(make('strong',m.role==='user'?'你':'分析 Agent'));box.append(m.role==='assistant'?AtlasAIAnswer.render(m.content,{jump}):make('p',m.content));if(m.receipt)box.append(make('small',m.receipt));return box;}
+  function message(m){
+    const box=make('div',null,'ai-message');box.dataset.role=m.role;
+    const author=make('strong',m.role==='user'?'你':'分析 Agent','ai-message-author');
+    const avatar=make('span',m.role==='user'?'我':'A','ai-message-avatar');avatar.setAttribute('aria-hidden','true');
+    const heading=make('div',null,'ai-message-heading');heading.append(avatar,author);box.append(heading);
+    if(m.scope){
+      const paths=m.scope.files??(m.scope.file?[m.scope.file]:[]);
+      if(paths.length){const scope=make('small',paths.length===1?paths[0]:paths.length+' 个关联文件','ai-message-scope');scope.title=paths.join('\n');box.append(scope);}
+    }
+    box.append(m.role==='assistant'?AtlasAIAnswer.render(m.content,{jump}):make('p',m.content));
+    if(m.receipt)box.append(make('small',m.receipt,'ai-message-receipt'));return box;
+  }
   function draw(){threadHost.replaceChildren();const items=thread();if(!items.length)threadHost.append(make('div','选择轮次、运行或文件后，结合证据提问。','ai-note'));for(const m of items)threadHost.append(message(m));threadHost.scrollTop=threadHost.scrollHeight;}
   function buildContext(){
     const w=ws(),{model:M,view:v,state:s}=w,agg=w.aggregate();
@@ -77,14 +90,17 @@
   $('ai-preview').onclick=()=>{try{$('ai-context-preview').textContent=JSON.stringify(buildContext(),null,2);preview.showModal();}catch(e){status.textContent=e.message;}};
   $('ai-clear').onclick=()=>{if(!busy){conversations.set(sourceKey(),[]);draw();}};
   $('ai-send').onclick=async()=>{
-    if(busy)return;let context,key,prompt=$('agent-input').value.trim();
+    if(busy)return;let context,key,prompt=input.value.trim();
     if(!prompt){prompt='这些验证具体检查了什么？结果支持哪些结论，还有哪些证据缺口？';}
     try{context=buildContext();key=sourceKey();}catch(e){status.textContent=e.message;return;}
     const items=thread(key),history=items.slice(-6).map(m=>({role:m.role,content:(m.scope?'[对应选区 '+JSON.stringify(m.scope)+']\n':'')+m.content}));
     busy=true;$('ai-send').disabled=true;status.textContent='正在分析当前选区…';items.push({role:'user',content:prompt,scope:context.scope});draw();
-    try{const r=await request('/api/ai/chat',{prompt,context,history});items.push({role:'assistant',content:r.answer,scope:context.scope,receipt:r.model+' · '+r.elapsed+' s'});if(key===sourceKey()){$('agent-input').value='';status.textContent='分析完成。';}}
+    try{const r=await request('/api/ai/chat',{prompt,context,history});items.push({role:'assistant',content:r.answer,scope:context.scope,receipt:r.model+' · '+r.elapsed+' s'});if(key===sourceKey()){input.value='';status.textContent='分析完成。';}}
     catch(e){status.textContent=e.message;}finally{busy=false;$('ai-send').disabled=false;if(key===sourceKey())draw();}
   };
+  input.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();$('ai-send').click();}
+  });
   new MutationObserver(()=>{draw();}).observe($('review-session'),{childList:true});
   draw();
   globalThis.TraceAtlasAI={buildContext,openConfig};
